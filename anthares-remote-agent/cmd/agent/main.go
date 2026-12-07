@@ -428,6 +428,8 @@ func dispatch(ctx context.Context, cfg Config, job Job) (string, error) {
 			return "", errors.New("public media inspection disabled")
 		}
 		return inspectPublicMedia(ctx, job.Args["url"])
+	case "public_media_transfer":
+		return transferPublicMedia(ctx, job.Args["url"])
 	case "shell":
 		if !cfg.AllowShell {
 			return "", errors.New("shell disabled; set ANTHARES_ALLOW_SHELL=1 to enable")
