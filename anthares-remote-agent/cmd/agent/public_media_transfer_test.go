@@ -145,3 +145,19 @@ func TestPublicMediaTransferWikimedia(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicMediaLiveOCI(t *testing.T) {
+	if os.Getenv("ANTHARES_TEST_OCI_LIVE") != "1" {
+		t.Skip("requires administrator-provisioned, disposable OCI test credentials")
+	}
+	for _, source := range []string{
+		"https://upload.wikimedia.org/wikipedia/commons/1/10/Daguerreotype_of_Edgar_Allan_Poe_1849.png",
+		"https://upload.wikimedia.org/wikipedia/commons/6/66/Public_domain_upload_demonstration.webm",
+	} {
+		result, err := transferPublicMedia(context.Background(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Log(result)
+	}
+}
