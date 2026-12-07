@@ -61,6 +61,10 @@ func dialPublicMedia(ctx context.Context, network, address string) (net.Conn, er
 	if err != nil || !strings.EqualFold(host, "upload.wikimedia.org") || port != "443" {
 		return nil, errors.New("unsupported public media connection")
 	}
+	return dialPublicMediaHost(ctx, network, host, port)
+}
+
+func dialPublicMediaHost(ctx context.Context, network, host, port string) (net.Conn, error) {
 	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil, err
@@ -81,12 +85,17 @@ func dialPublicMedia(ctx context.Context, network, address string) (net.Conn, er
 }
 
 func inspectPublicMedia(ctx context.Context, rawURL string) (string, error) {
+	client, closeIdle := newPublicMediaClient()
+	defer closeIdle()
+	return inspectPublicMediaWithClient(ctx, client, rawURL, publicMediaLimit)
+}
+
+func newPublicMediaClient() (*http.Client, func()) {
 	transport := &http.Transport{
 		DialContext:         dialPublicMedia,
 		TLSHandshakeTimeout: 5 * time.Second,
 		DisableCompression:  true,
 	}
-	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   35 * time.Second,
@@ -97,41 +106,51 @@ func inspectPublicMedia(ctx context.Context, rawURL string) (string, error) {
 			return validatePublicMediaURL(req.URL)
 		},
 	}
-	return inspectPublicMediaWithClient(ctx, client, rawURL, publicMediaLimit)
+	return client, transport.CloseIdleConnections
 }
 
 func inspectPublicMediaWithClient(ctx context.Context, client *http.Client, rawURL string, limit int64) (string, error) {
+	metadata, err := readPublicMedia(ctx, client, rawURL, limit, io.Discard)
+	if err != nil {
+		return "", err
+	}
+	out, err := json.Marshal(metadata)
+	return string(out), err
+}
+
+type publicMediaMetadata struct {
+	SHA256      string `json:"sha256"`
+	Bytes       int64  `json:"bytes"`
+	ContentType string `json:"content_type"`
+}
+
+func readPublicMedia(ctx context.Context, client *http.Client, rawURL string, limit int64, dst io.Writer) (publicMediaMetadata, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", errors.New("invalid public media URL")
+		return publicMediaMetadata{}, errors.New("invalid public media URL")
 	}
 	if err := validatePublicMediaURL(req.URL); err != nil {
-		return "", err
+		return publicMediaMetadata{}, err
 	}
 	req.Header.Set("User-Agent", "AntharesRemoteAgent-PublicMedia/1.0 (+https://anthares.us/)")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return publicMediaMetadata{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("public media returned HTTP %d", resp.StatusCode)
+		return publicMediaMetadata{}, fmt.Errorf("public media returned HTTP %d", resp.StatusCode)
 	}
 	if resp.ContentLength > limit || resp.Header.Get("Content-Encoding") != "" {
-		return "", errors.New("unsupported public media size or encoding")
+		return publicMediaMetadata{}, errors.New("unsupported public media size or encoding")
 	}
 	hash := sha256.New()
-	size, err := io.Copy(hash, io.LimitReader(resp.Body, limit+1))
+	size, err := io.Copy(io.MultiWriter(hash, dst), io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return "", err
+		return publicMediaMetadata{}, err
 	}
 	if size == 0 || size > limit || (resp.ContentLength >= 0 && size != resp.ContentLength) {
-		return "", errors.New("invalid public media length")
+		return publicMediaMetadata{}, errors.New("invalid public media length")
 	}
-	out, err := json.Marshal(struct {
-		SHA256      string `json:"sha256"`
-		Bytes       int64  `json:"bytes"`
-		ContentType string `json:"content_type"`
-	}{hex.EncodeToString(hash.Sum(nil)), size, resp.Header.Get("Content-Type")})
-	return string(out), err
+	return publicMediaMetadata{hex.EncodeToString(hash.Sum(nil)), size, resp.Header.Get("Content-Type")}, nil
 }
