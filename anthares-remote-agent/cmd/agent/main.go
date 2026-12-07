@@ -423,6 +423,13 @@ func dispatch(ctx context.Context, cfg Config, job Job) (string, error) {
 		return jobLogsJSON(job.Args["job_id"], off, max, tail)
 	case "job_cancel":
 		return jobCancelJSON(job.Args["job_id"])
+	case "public_media_inspect":
+		if os.Getenv("ANTHARES_PUBLIC_MEDIA_INSPECT") != "1" {
+			return "", errors.New("public media inspection disabled")
+		}
+		return inspectPublicMedia(ctx, job.Args["url"])
+	case "public_media_transfer":
+		return transferPublicMedia(ctx, job.Args["url"])
 	case "shell":
 		if !cfg.AllowShell {
 			return "", errors.New("shell disabled; set ANTHARES_ALLOW_SHELL=1 to enable")
