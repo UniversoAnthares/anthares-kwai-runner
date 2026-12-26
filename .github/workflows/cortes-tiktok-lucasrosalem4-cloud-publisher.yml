@@ -23,6 +23,8 @@ jobs:
   publisher:
     if: github.ref == 'refs/heads/main' && (vars.TIKTOK_CODEBERG_PRIMARY != 'true' && vars.TIKTOK_FORGEJO_PRIMARY != 'true') && (github.event_name != 'schedule' || vars.TIKTOK_LUCASROSALEM4_CLOUD_ENABLED == 'true')
     runs-on: ubuntu-24.04
+    outputs:
+      queue_audit: ${{ steps.queue_preflight.outcome }}
     timeout-minutes: 14
     env:
       PYTHONUTF8: '1'
@@ -31,6 +33,16 @@ jobs:
       TIKTOK_LUCASROSALEM4_STORAGE_STATE: ${{ secrets.TIKTOK_LUCASROSALEM4_STORAGE_STATE }}
     steps:
       - uses: actions/checkout@v4
+      - name: Verify independent account queue before browser allocation (read-only)
+        id: queue_preflight
+        timeout-minutes: 2
+        run: |
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, 'tools')
+          from cortes_tiktok_lucasrosalem4_cloud_publish import select_queue
+          select_queue()
+          PY
       - name: Install isolated cloud browser
         run: |
           python3 -m pip install -q --disable-pip-version-check playwright requests
@@ -52,3 +64,46 @@ jobs:
       - name: Probe cloud session or publish at most one fenced short
         run: |
           python3 -u tools/cortes_tiktok_lucasrosalem4_cloud_publish.py
+
+  qa_tiktok_p0:
+    needs: publisher
+    if: ${{ always() && needs.publisher.result == 'failure' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: cortes-tiktok-p0-incident-update
+      cancel-in-progress: false
+    steps:
+      - name: Record the incident once in canonical TikTok QA issue
+        uses: actions/github-script@v7
+        env:
+          QUEUE_AUDIT: ${{ needs.publisher.outputs.queue_audit }}
+          TIKTOK_ACCOUNT: lucasrosalem4
+        with:
+          script: |
+            const issue_number = 2826;
+            const {owner, repo} = context.repo;
+            const {data: issue} = await github.rest.issues.get({owner, repo, issue_number});
+            const header = '<!-- CORTES_TIKTOK_RECENT_RUNS_BEGIN -->';
+            const footer = '<!-- CORTES_TIKTOK_RECENT_RUNS_END -->';
+            const body = issue.body || '';
+            if (!body.includes('<!-- cortes-tiktok-p0-canonical-v1 -->') ||
+                body.split(header).length !== 2 || body.split(footer).length !== 2) {
+              core.setFailed('Canonical incident marker missing; refusing overwrite');
+              return;
+            }
+            const account = process.env.TIKTOK_ACCOUNT;
+            const stage = process.env.QUEUE_AUDIT === 'failure' ? 'queue audit unavailable or unsafe; publication blocked' : 'publisher, relay or followup failure; reconcile before retry';
+            const marker = `CORTES_QA_P0_TIKTOK_${account}_RUN_${context.runId}`;
+            if (body.includes(marker)) { core.info('CORTES_QA_P0_DUPLICATE_SKIPPED=1'); return; }
+            const before = body.split(header)[0];
+            const after = body.split(footer)[1];
+            const recent = body.split(header)[1].split(footer)[0].trim().split('\n').filter(Boolean);
+            const url = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const line = `- ${marker} — ${stage} ([run](${url})).`;
+            const next = `${before}${header}\n${[...recent, line].slice(-30).join('\n')}\n${footer}${after}`;
+            await github.rest.issues.update({owner, repo, issue_number, body: next, state: 'open'});
+            core.info('CORTES_QA_P0_NOTIFIED=1');
