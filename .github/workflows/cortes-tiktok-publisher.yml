@@ -62,6 +62,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       queue_followup: ${{ steps.publish.outputs.queue_followup }}
+      queue_audit: ${{ steps.pacing.outcome }}
     timeout-minutes: 15
     env:
       ARA_SHARED: ${{ secrets.ARA_SHARED }}
@@ -69,6 +70,11 @@ jobs:
       PYTHONUNBUFFERED: '1'
     steps:
       - uses: actions/checkout@v4
+      - name: Independently audit Neon and Cloudflare start receipts, hard window and live due (read-only)
+        id: pacing
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        timeout-minutes: 3
+        run: python3 -u tools/cortes_tiktok_pacing_receipt_watch.py
       - name: Validate queue consumer and TikTok safety contracts
         run: |
           python3 -m py_compile tools/cortes_tiktok_after_publish_comment.py tests/test_cortes_tiktok_after_publish_comment.py tools/cortes_tiktok_queue_consumer.py tools/cortes_tiktok_hosted_publish.py tools/tiktok_uncertain_post_audit.py tools/cortes_tiktok_uncertain_batch_audit.py tools/cortes_tiktok_pacing_receipt_watch.py
@@ -192,10 +198,6 @@ jobs:
           else
             echo CORTES_TIKTOK_HEADFUL_PROBE_SKIPPED_NO_XVFB
           fi
-      - name: Independently audit Neon and Cloudflare start receipts, hard window and live due (read-only)
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        timeout-minutes: 3
-        run: python3 -u tools/cortes_tiktok_pacing_receipt_watch.py
       - name: Reconcile ten historic uncertain TikTok segments using signed-in Studio (read-only)
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'schedule' && github.event.schedule == '17 11 * * *'))
         continue-on-error: true
@@ -294,23 +296,37 @@ jobs:
     permissions:
       contents: read
       issues: write
+    concurrency:
+      group: cortes-tiktok-p0-incident-update
+      cancel-in-progress: false
     steps:
-      - name: Alert central QA immediately, once per failed run
+      - name: Record the incident once in canonical TikTok QA issue
+        uses: actions/github-script@v7
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          marker="CORTES_QA_P0_TIKTOK_RUN_$GITHUB_RUN_ID"
-          if gh api "repos/$GITHUB_REPOSITORY/issues/283/comments?per_page=100" --paginate --jq '.[].body' | grep -Fq "$marker"; then
-            echo CORTES_QA_P0_DUPLICATE_SKIPPED=1
-            exit 0
-          fi
-          body="$(printf '%s\n' \
-            '**[QA P0][TikTok] Falha na publicação CORTES — correção imediata.**' \
-            '' \
-            "Evidência: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            "Marcador deduplicado: $marker" \
-            '' \
-            'Verificar MP4, WordPress, Playwright, OIDC e lease Neon. Retry apenas antes de STARTED; depois reconciliar por prova remota. Limite: 100 inícios/dia por conta; preservar excedentes na fila.')"
-          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/283/comments" -f "body=$body" >/dev/null
-          echo CORTES_QA_P0_NOTIFIED=1
+          QUEUE_AUDIT: ${{ needs.tiktok.outputs.queue_audit }}
+          TIKTOK_ACCOUNT: universo.anthares
+        with:
+          script: |
+            const issue_number = 2826;
+            const {owner, repo} = context.repo;
+            const {data: issue} = await github.rest.issues.get({owner, repo, issue_number});
+            const header = '<!-- CORTES_TIKTOK_RECENT_RUNS_BEGIN -->';
+            const footer = '<!-- CORTES_TIKTOK_RECENT_RUNS_END -->';
+            const body = issue.body || '';
+            if (!body.includes('<!-- cortes-tiktok-p0-canonical-v1 -->') ||
+                body.split(header).length !== 2 || body.split(footer).length !== 2) {
+              core.setFailed('Canonical incident marker missing; refusing overwrite');
+              return;
+            }
+            const account = process.env.TIKTOK_ACCOUNT;
+            const stage = process.env.QUEUE_AUDIT === 'failure' ? 'queue audit unavailable or unsafe; publication blocked' : 'publisher, relay or followup failure; reconcile before retry';
+            const marker = `CORTES_QA_P0_TIKTOK_${account}_RUN_${context.runId}`;
+            if (body.includes(marker)) { core.info('CORTES_QA_P0_DUPLICATE_SKIPPED=1'); return; }
+            const before = body.split(header)[0];
+            const after = body.split(footer)[1];
+            const recent = body.split(header)[1].split(footer)[0].trim().split('\n').filter(Boolean);
+            const url = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const line = `- ${marker} — ${stage} ([run](${url})).`;
+            const next = `${before}${header}\n${[...recent, line].slice(-30).join('\n')}\n${footer}${after}`;
+            await github.rest.issues.update({owner, repo, issue_number, body: next, state: 'open'});
+            core.info('CORTES_QA_P0_NOTIFIED=1');
