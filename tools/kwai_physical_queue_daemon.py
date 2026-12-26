@@ -841,37 +841,6 @@ def once():
   return 0
  if owner_cap_reached():return 0
  if retry_gate_active():return 0
- healthy,serial=preflight(); heartbeat(healthy,serial,'' if healthy else 'android-preflight-failed')
- if healthy and serial:
-  if not network_ready(serial):
-   if not LAST_NETWORK_BAD:log('KWAI_ANDROID_DNS_PREFLIGHT_BLOCKED no_lease=1 priority=P0')
-   LAST_NETWORK_BAD=True
-   return 75
-  if LAST_NETWORK_BAD:log('KWAI_ANDROID_DNS_PREFLIGHT_RECOVERED')
-  LAST_NETWORK_BAD=False
- if not healthy:
-  # Only consume CORTES work when a tested, authenticated MEmu standby is
-  # genuinely available. Its readiness is verified again inside the worker.
-  env=os.environ.copy()
-  env.setdefault('ANTHARES_ADB',ADB)
-  env.setdefault('ANTHARES_MEMU_ADB_SERIAL','127.0.0.1:21543')
-  if memu_identity_proven():
-   os.environ['ANTHARES_MEMU_KWAI_AUTHENTICATED']='true'
-   env['ANTHARES_MEMU_KWAI_AUTHENTICATED']='true'
-  try:
-   probe=subprocess.run([PYTHON,str(ROOT/'tools'/'android_device_adapters.py')],env=env,capture_output=True,text=True,timeout=35)
-   devices=json.loads(probe.stdout) if probe.returncode==0 else {}
-   fallback=devices.get('memu_android') or {}
-   memu_ok=all(fallback.get(k) is True for k in ('healthy','ready','authenticated'))
-  except Exception as e:
-   memu_ok=False;log('MEMU_STANDBY_PROBE_ERROR '+str(e)[-200:])
-  if not memu_ok:
-   log('PREFLIGHT_FAILED no authenticated MEmu fallback available')
-   return 75
-  log('FAILOVER_TO_VERIFIED_MEMU_PENDING_LEASE')
- if MAINTENANCE.exists():
-  log('QUEUE_PAUSED_MAINTENANCE_BEFORE_LEASE no_lease=1')
-  return 0
  # Distribui publicações uniformemente entre o primeiro envio e 23h,
  # recalculando intervalos conforme os cortes restantes (máx 100/conta/dia).
  import datetime
@@ -888,7 +857,12 @@ def once():
   except Exception as stats_err:
    log('PUBLICATION_STATS_UNAVAILABLE exception='+type(stats_err).__name__+' no_lease=1')
    return 0
-  if not stats.get('ok') or stats.get('pacing_version')!='kwai-public-post-proportional-06to23-v3':
+  if not stats.get('ok'):
+   if stats.get('http_status') in (402, 503) and stats.get('error') in ('QUEUE_BACKEND_UNAVAILABLE','queue_storage_quota_exhausted'):
+    raise QueueStorageBlocked('queue_backend_unavailable')
+   log('PUBLICATION_STATS_UNAVAILABLE account='+EXPECTED_ACCOUNT+' no_lease=1')
+   return 0
+  if stats.get('pacing_version')!='kwai-public-post-proportional-06to23-v3':
    log('PUBLICATION_PACING_VERSION_REQUIRED account='+EXPECTED_ACCOUNT+' no_lease=1')
    return 0
   pending=int(stats.get('pending',-1))
@@ -927,6 +901,8 @@ def once():
    return 0
   log('PUBLICATION_DUE pending='+str(pending)+' posted_today='+str(posted_today)+' daily_cap='+str(cap)+
       ' interval_seconds='+str(interval))
+ except QueueStorageBlocked:
+  raise
  except Exception as exc:
   log('PUBLICATION_PACING_SAFE_RETRY error='+type(exc).__name__+' no_lease=1')
   return 0
@@ -941,6 +917,41 @@ def once():
    return 0
   physical_locked=True
  try:
+  # Android recovery must wait for verified, due work and hold the shared lock.
+  if MAINTENANCE.exists():return 0
+  healthy,serial=preflight(); heartbeat(healthy,serial,'' if healthy else 'android-preflight-failed')
+  if healthy and serial:
+   if not network_ready(serial):
+    if not LAST_NETWORK_BAD:log('KWAI_ANDROID_DNS_PREFLIGHT_BLOCKED no_lease=1 priority=P0')
+    LAST_NETWORK_BAD=True
+    return 75
+   if LAST_NETWORK_BAD:log('KWAI_ANDROID_DNS_PREFLIGHT_RECOVERED')
+   LAST_NETWORK_BAD=False
+  if not healthy:
+   # Only consume CORTES work when a tested, authenticated MEmu standby is
+   # genuinely available. Its readiness is verified again inside the worker.
+   env=os.environ.copy()
+   env.setdefault('ANTHARES_ADB',ADB)
+   env.setdefault('ANTHARES_MEMU_ADB_SERIAL','127.0.0.1:21543')
+   if memu_identity_proven():
+    os.environ['ANTHARES_MEMU_KWAI_AUTHENTICATED']='true'
+    env['ANTHARES_MEMU_KWAI_AUTHENTICATED']='true'
+   try:
+    probe=subprocess.run([PYTHON,str(ROOT/'tools'/'android_device_adapters.py')],env=env,capture_output=True,text=True,timeout=35)
+    devices=json.loads(probe.stdout) if probe.returncode==0 else {}
+    fallback=devices.get('memu_android') or {}
+    memu_ok=all(fallback.get(k) is True for k in ('healthy','ready','authenticated'))
+   except Exception as e:
+    memu_ok=False;log('MEMU_STANDBY_PROBE_ERROR '+str(e)[-200:])
+   if not memu_ok:
+    log('PREFLIGHT_FAILED no authenticated MEmu fallback available')
+    return 75
+   log('FAILOVER_TO_VERIFIED_MEMU_PENDING_LEASE')
+  if MAINTENANCE.exists():
+   log('QUEUE_PAUSED_MAINTENANCE_BEFORE_LEASE no_lease=1')
+   return 0
+  now=datetime.datetime.now().astimezone()
+  if now>=deadline or owner_cap_reached():return 0
   code,d=signed_post('/job/lease',{'executor':EXECUTOR,'platform':'kwai','ttl_seconds':TTL})
   if code//100!=2 or not d.get('ok'):queue_failure('lease',code,d)
   job=d.get('job')
