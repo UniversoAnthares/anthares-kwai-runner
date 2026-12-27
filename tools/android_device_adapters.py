@@ -10,12 +10,33 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+
+def _kwai_hidden_kwargs(kwargs):
+    """Preserve existing options; console children must be silent on Windows."""
+    import os
+    if os.name == "nt":
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        info = kwargs.get("startupinfo") or subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
+def _kwai_hidden_run(*args, **kwargs):
+    return subprocess.run(*args, **_kwai_hidden_kwargs(kwargs))
+
+
+def _kwai_hidden_popen(*args, **kwargs):
+    return subprocess.Popen(*args, **_kwai_hidden_kwargs(kwargs))
+
+
 from pathlib import Path
 from dataclasses import dataclass, asdict
 from typing import Callable, Optional
 
 
-def select_memu_adb_port(adb, serial, run=subprocess.run):
+def select_memu_adb_port(adb, serial, run=_kwai_hidden_run):
     """Return the active transport for this exact MEmu serial, without restarting ADB."""
     if not serial or not serial.startswith('127.0.0.1:'):
         return None
@@ -32,7 +53,7 @@ def select_memu_adb_port(adb, serial, run=subprocess.run):
     return None
 
 
-def ensure_memu_transport(adb, serial, run=subprocess.run):
+def ensure_memu_transport(adb, serial, run=_kwai_hidden_run):
     """Recover the canonical MEmu4 standby only before publication STARTED."""
     def remember():
         port = select_memu_adb_port(adb, serial, run)
@@ -54,7 +75,7 @@ def ensure_memu_transport(adb, serial, run=subprocess.run):
     runtime = Path(__file__).resolve().parents[1] / 'windows' / 'android-runtime' / 'anthares-android-runtime.ps1'
     if not runtime.is_file():
         return False
-    command(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    command(['powershell.exe', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
              '-File', str(runtime), '-Command', 'recover', '-Target', 'memu',
              '-PublicationState', 'LEASED', '-AllowBackendStart'], timeout=150)
     if remember():
@@ -88,7 +109,7 @@ class AdbDeviceAdapter:
     executor_id = "android"
     default_package = "com.kwai.video"
 
-    def __init__(self, serial: str, *, adb: str = "adb", package: str | None = None, run: Callable = subprocess.run):
+    def __init__(self, serial: str, *, adb: str = "adb", package: str | None = None, run: Callable = _kwai_hidden_run):
         self.serial = (serial or "").strip()
         self.adb = adb
         self.package = (package or self.default_package).strip()
