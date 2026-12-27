@@ -7,6 +7,27 @@ import os
 import pathlib
 import sqlite3
 import subprocess
+
+def _kwai_hidden_kwargs(kwargs):
+    """Preserve existing options; console children must be silent on Windows."""
+    import os
+    if os.name == "nt":
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        info = kwargs.get("startupinfo") or subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
+def _kwai_hidden_run(*args, **kwargs):
+    return subprocess.run(*args, **_kwai_hidden_kwargs(kwargs))
+
+
+def _kwai_hidden_popen(*args, **kwargs):
+    return subprocess.Popen(*args, **_kwai_hidden_kwargs(kwargs))
+
+
 import sys
 import time
 from dataclasses import dataclass
@@ -170,7 +191,7 @@ class Ledger:
 
 
 def run_safe(mode: str) -> tuple[int, str]:
-    proc = subprocess.run(
+    proc = _kwai_hidden_run(
         [sys.executable, str(SAFE), mode],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

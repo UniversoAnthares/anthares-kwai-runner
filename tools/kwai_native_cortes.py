@@ -1,6 +1,27 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 import hashlib,json,os,pathlib,re,subprocess,sys,time,xml.etree.ElementTree as ET
+
+def _kwai_hidden_kwargs(kwargs):
+    """Preserve existing options; console children must be silent on Windows."""
+    import os
+    if os.name == "nt":
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        info = kwargs.get("startupinfo") or subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
+def _kwai_hidden_run(*args, **kwargs):
+    return subprocess.run(*args, **_kwai_hidden_kwargs(kwargs))
+
+
+def _kwai_hidden_popen(*args, **kwargs):
+    return subprocess.Popen(*args, **_kwai_hidden_kwargs(kwargs))
+
+
 from datetime import datetime,timedelta
 from android_adb_inventory import online_devices
 
@@ -33,7 +54,7 @@ def load():
 def save(d):
  STATE.mkdir(parents=True,exist_ok=True); p=spath(); t=p.with_suffix('.tmp'); t.write_text(json.dumps(d,ensure_ascii=False,indent=2,sort_keys=True),encoding='utf-8'); t.replace(p)
 def run(a,timeout=60,check=True,text=True):
- p=subprocess.run(a,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,check=False,text=text)
+ p=_kwai_hidden_run(a,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,check=False,text=text)
  if check and p.returncode: raise E(f'cmd-failed:{p.returncode}:{str(p.stderr)[-500:]}')
  return p
 def acmd(serial,*a): return [ADB,'-P',os.getenv('ANTHARES_PHYSICAL_ADB_PORT','5037')]+(['-s',serial] if serial else [])+list(a)
@@ -381,7 +402,7 @@ def editor(s,uri):
    raise E('kwai_caption_optional_stale_editor_text')
   out('KWAI_CAPTION_OPTIONAL_BLANK_EDITOR_VERIFIED')
   return
- proc=subprocess.run([sys.executable,str(ROOT/'tools'/'kwai_hid_caption.py'),CAPTION],
+ proc=_kwai_hidden_run([sys.executable,str(ROOT/'tools'/'kwai_hid_caption.py'),CAPTION],
        capture_output=True,text=True,timeout=145,env=env)
  if proc.returncode or 'KWAI_CAPTION_READBACK=PASS' not in (proc.stdout or ''):
   raise E('kwai-caption-auto-fill-failed:'+str((proc.stderr or proc.stdout or '')[-240:]))

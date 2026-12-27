@@ -2,6 +2,27 @@
 """Independent public Kwai profile+CDN readback for the existing physical Android publisher."""
 from __future__ import annotations
 import datetime, hashlib, html, json, os, pathlib, re, subprocess, sys, tempfile, time, urllib.parse
+
+def _kwai_hidden_kwargs(kwargs):
+    """Preserve existing options; console children must be silent on Windows."""
+    import os
+    if os.name == "nt":
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        info = kwargs.get("startupinfo") or subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
+def _kwai_hidden_run(*args, **kwargs):
+    return subprocess.run(*args, **_kwai_hidden_kwargs(kwargs))
+
+
+def _kwai_hidden_popen(*args, **kwargs):
+    return subprocess.Popen(*args, **_kwai_hidden_kwargs(kwargs))
+
+
 import cv2, numpy as np
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
@@ -22,7 +43,7 @@ def fetch(url, destination, seconds=32):
     cmd=['curl.exe','--fail','--location','--silent','--show-error',
          '--connect-timeout','9','--max-time',str(seconds),'--retry','1',
          '--output',str(destination),url]
-    p=subprocess.run(cmd,capture_output=True,text=True,timeout=seconds+10)
+    p=_kwai_hidden_run(cmd,capture_output=True,text=True,timeout=seconds+10)
     if p.returncode or not destination.is_file() or destination.stat().st_size<1000:
         raise RuntimeError('KWAI_PUBLIC_FETCH_FAILED:'+str(p.returncode))
 
@@ -221,7 +242,7 @@ def recover(jobid,source_arg=None):
         os.close(fd)
         source=pathlib.Path(p)
         atexit.register(lambda:source.unlink(missing_ok=True))
-        proc=subprocess.run(["curl.exe","--fail","--location","--silent","--show-error",
+        proc=_kwai_hidden_run(["curl.exe","--fail","--location","--silent","--show-error",
             "--connect-timeout","8","--max-time","75","--output",str(source),url],
             capture_output=True,text=True,timeout=85)
         if proc.returncode or not source.is_file() or source.stat().st_size<200000:
@@ -239,7 +260,7 @@ def recover(jobid,source_arg=None):
         if short:
             m=re.fullmatch(r"https://k\.kwai\.com/p/[A-Za-z0-9_-]{5,100}",short)
             if not m:raise RuntimeError("KWAI_STORED_SHORT_LINK_INVALID")
-            curl=subprocess.run(["curl.exe","--location","--silent","--show-error",
+            curl=_kwai_hidden_run(["curl.exe","--location","--silent","--show-error",
                "--max-time","23","-o","NUL","-w","%{url_effective}",short],
                capture_output=True,text=True,timeout=30)
             if curl.returncode:raise RuntimeError("KWAI_SHORT_LINK_RESOLUTION_FAILED")

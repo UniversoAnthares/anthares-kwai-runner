@@ -2,6 +2,27 @@
 """Extract verified posted Kwai Lite short link using the existing phone HID and Chrome."""
 from __future__ import annotations
 import html,json,os,pathlib,re,subprocess,sys,time,unicodedata,urllib.parse,xml.etree.ElementTree as ET
+
+def _kwai_hidden_kwargs(kwargs):
+    """Preserve existing options; console children must be silent on Windows."""
+    import os
+    if os.name == "nt":
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        info = kwargs.get("startupinfo") or subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
+def _kwai_hidden_run(*args, **kwargs):
+    return subprocess.run(*args, **_kwai_hidden_kwargs(kwargs))
+
+
+def _kwai_hidden_popen(*args, **kwargs):
+    return subprocess.Popen(*args, **_kwai_hidden_kwargs(kwargs))
+
+
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 STATE=ROOT/'.state'/'kwai-native-cortes'
 ADB=os.getenv('ANTHARES_ADB',r'C:\Users\Lucas\.kwai-up\platform-tools\adb.exe')
@@ -17,7 +38,7 @@ DETAIL=APP+'/com.yxcorp.gifshow.detail.PhotoDetailNewActivity'
 AUTHOR='Universo Anthares' if ACCOUNT=='universoanthares' else 'Lucas Rosalem'
 
 def adb(*args,timeout=45,check=True):
-    p=subprocess.run([ADB,'-P',PORT,'-s',SERIAL,*args],capture_output=True,timeout=timeout)
+    p=_kwai_hidden_run([ADB,'-P',PORT,'-s',SERIAL,*args],capture_output=True,timeout=timeout)
     if check and p.returncode:
         raise RuntimeError('KWAI_ADB_FAILURE:'+str(p.returncode))
     return p.stdout.decode('utf8','replace')
@@ -108,7 +129,7 @@ def capture(jobid):
     match=VID.search(value)
     if not match:raise RuntimeError('KWAI_COPIED_SHARE_URL_NOT_VISIBLE')
     short='https://k.kwai.com/p/'+match.group(1)
-    curl=subprocess.run(['curl.exe','-LsS','--max-time','25','--max-redirs','5',
+    curl=_kwai_hidden_run(['curl.exe','-LsS','--max-time','25','--max-redirs','5',
          '-o','NUL','-w','%{url_effective}',short],capture_output=True,text=True,timeout=30)
     if curl.returncode:raise RuntimeError('KWAI_SHARE_REDIRECT_UNAVAILABLE')
     u=urllib.parse.urlsplit(curl.stdout.strip())

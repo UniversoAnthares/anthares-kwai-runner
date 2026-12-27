@@ -7,6 +7,27 @@ import json
 import os
 import re
 import subprocess
+
+def _kwai_hidden_kwargs(kwargs):
+    """Preserve existing options; console children must be silent on Windows."""
+    import os
+    if os.name == "nt":
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        info = kwargs.get("startupinfo") or subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
+def _kwai_hidden_run(*args, **kwargs):
+    return subprocess.run(*args, **_kwai_hidden_kwargs(kwargs))
+
+
+def _kwai_hidden_popen(*args, **kwargs):
+    return subprocess.Popen(*args, **_kwai_hidden_kwargs(kwargs))
+
+
 import sys
 import time
 import unicodedata
@@ -99,7 +120,7 @@ class ADB:
         return cmd
 
     def run(self, *args: str, timeout: int = 45, check: bool = True) -> str:
-        p = subprocess.run(
+        p = _kwai_hidden_run(
             self._base() + list(args),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -111,7 +132,7 @@ class ADB:
         return p.stdout
 
     def binary(self, *args: str, timeout: int = 45, check: bool = True) -> bytes:
-        p = subprocess.run(
+        p = _kwai_hidden_run(
             self._base() + list(args),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -171,7 +192,7 @@ def parse_nodes(xml_bytes: bytes) -> list[dict[str, str]]:
     root = ET.fromstring(xml_bytes.decode("utf-8", errors="replace"))
     keep = (
         "text", "content-desc", "resource-id", "class", "package",
-        "clickable", "enabled", "selected", "checked", "bounds",
+        "clickable", "enabled", "selected", "checked", "focused", "focusable", "bounds",
     )
     return [
         {k: n.attrib.get(k, "") for k in keep}
@@ -288,6 +309,18 @@ class Publisher:
 
     def dismiss_known_overlays(self, nodes: list[dict[str, str]], stage: str) -> list[dict[str, str]]:
         # Close only positively identified promotional overlays, preserving auth.
+        # Never generate an avatar or accept the AI profile marketing offer.
+        # Match the actual unique title and safe negative action; re-read UI.
+        avatar_prefix='com.kwai.video.basis_extension:id/'
+        avatar_titles=[n for n in nodes if n.get('resource-id')==avatar_prefix+'ai_avatar_title'
+                       and ' '.join(n.get('text','').split())=='Crie sua foto de perfil de IA']
+        avatar_cancel=[n for n in nodes if n.get('resource-id')==avatar_prefix+'ai_avatar_negative'
+                       and ' '.join(n.get('text','').split())=='Cancelar'
+                       and n.get('clickable')=='true' and n.get('enabled')=='true'
+                       and center(n.get('bounds',''))]
+        if len(avatar_titles)==1 and len(avatar_cancel)==1:
+            self.tap_node(avatar_cancel[0],1)
+            return self.dump(stage+'-ai-avatar-cancelled')
         ids={(n.get('resource-id') or '') for n in nodes}
         if ('com.kwai.video:id/close_button' in ids and
             'com.kwai.video:id/colored_button_bg' in ids and
@@ -306,6 +339,18 @@ class Publisher:
             self.adb.run('shell','input','keyevent','4',check=False)
             time.sleep(1)
             return self.dump(stage+'-golds-dismissed')
+        # The bonus upsell is not an auth prompt. Require both its specific
+        # heading/sentence and exact CTA; dismiss only with Android Back.
+        bonus_texts = [
+            " ".join("".join(c for c in unicodedata.normalize("NFKD", t)
+                             if not unicodedata.combining(c)).split())
+            for t in texts
+        ]
+        if (any(t.startswith("aumento dos bonus! venha e ganhe") for t in bonus_texts)
+                and "ver meus bonus" in bonus_texts):
+            self.adb.run('shell','input','keyevent','4',check=False)
+            time.sleep(1)
+            return self.dump(stage+'-bonus-promo-dismissed')
         for rid in (NOTIFICATION_CLOSE_ID, CREATOR_GUIDE_CLOSE_ID):
             node = find_id(nodes, rid)
             if node:
@@ -543,9 +588,57 @@ class Publisher:
         public_ok = normalized_privacy in {"publico","public"}
         return final, public_ok
 
+    def dismiss_caption_return_dialog(self, nodes: list[dict[str, str]], stage: str) -> list[dict[str, str]]:
+        # Exact editor-return dialog: Cancel only, never edit/save a draft.
+        texts = {" ".join((n.get("text") or "").split()) for n in nodes}
+        required = {"Voltar para editar o vídeo?", "Editar vídeo", "Salvar como rascunho", "Cancelar"}
+        if (required.issubset(texts)
+                and any((n.get("resource-id") or "").endswith(":id/dialog_content") for n in nodes)):
+            cancels = [n for n in nodes if " ".join((n.get("text") or "").split()) == "Cancelar"]
+            if len(cancels) != 1:
+                raise KwaiUpError("caption-return-dialog-cancel-ambiguous")
+            self.tap_node(cancels[0], 1)
+            return self.dump(stage+"-return-dialog-cancelled")
+        return nodes
+
+    @staticmethod
+    def caption_editor_blank(nodes):
+        # A focused Android EditText can expose its hint through XML text.
+        # Only accept an exact known Kwai hint or empty string, never arbitrary
+        # placeholder-like text, other fields, or multiple matching editors.
+        fields=[n for n in nodes if n.get("resource-id")==EDITOR_ID
+                and n.get("class")=="android.widget.EditText" and n.get("enabled")=="true"
+                and n.get("clickable")=="true" and n.get("focusable")=="true"
+                and center(n.get("bounds",""))]
+        if len(fields)!=1:return False
+        return fields[0].get("text") in ("","Descreva sua publicação, adicione hashtags ou @amigos")
+
+    def blank_caption_required(self):
+        return self.cfg.caption=="" and os.getenv("KWAI_UP_CAPTION_OPTIONAL")=="1"
+
+    def clear_optional_caption(self,nodes):
+        nodes=self.dismiss_caption_return_dialog(nodes,"caption-blank")
+        if self.caption_editor_blank(nodes):return
+        field=find_id(nodes,EDITOR_ID)
+        if not field or self.adb.run("shell","settings","get","secure","default_input_method").strip()!="com.android.adbkeyboard/.AdbIME":
+            raise KwaiUpError("caption-blank-clear-not-safe")
+        self.tap_node(field,1)
+        focused=self.dump("caption-blank-focus")
+        fields=[n for n in focused if n.get("resource-id")==EDITOR_ID
+                and n.get("class")=="android.widget.EditText" and n.get("enabled")=="true"
+                and n.get("focused")=="true" and n.get("focusable")=="true"
+                and center(n.get("bounds",""))]
+        if len(fields)!=1:raise KwaiUpError("caption-blank-editor-not-focused")
+        self.adb.run("shell","am","broadcast","-a","ADB_CLEAR_TEXT")
+        time.sleep(1)
+        if not self.caption_editor_blank(self.dump("caption-blank-readback")):
+            raise KwaiUpError("caption-blank-readback-mismatch")
+
     def fill_caption(self, nodes: list[dict[str, str]]) -> None:
         if not self.cfg.caption:
+            if self.blank_caption_required():self.clear_optional_caption(nodes)
             return
+        nodes = self.dismiss_caption_return_dialog(nodes, "caption-entry")
         field = find_id(nodes, EDITOR_ID) or next((n for n in nodes if n.get("resource-id") == EDITOR_ID), None)
         if not field:
             raise KwaiUpError("caption-field-missing")
@@ -555,14 +648,65 @@ class Publisher:
             ).strip()
             if current_ime != "com.android.adbkeyboard/.AdbIME":
                 raise KwaiUpError("adbkeyboard-not-selected")
+            expected = self.cfg.caption[:150]
             self.tap_node(field, 1)
+            focused_nodes = self.dump("caption-focus")
+            cleared_nodes = self.dismiss_caption_return_dialog(focused_nodes, "caption-focus")
+            if cleared_nodes is not focused_nodes:
+                refield = find_id(cleared_nodes, EDITOR_ID)
+                if not refield:
+                    raise KwaiUpError("caption-field-missing-after-cancel")
+                self.tap_node(refield, 1)
+                cleared_nodes = self.dump("caption-refocus")
+            focused_field = find_id(cleared_nodes, EDITOR_ID)
+            # An overlay may intercept the tap even though EDITOR_ID is shown.
+            # Never inject text or dismiss an unknown popup without actual focus.
+            if not focused_field or focused_field.get("focused") != "true":
+                raise KwaiUpError("caption-editor-not-focused")
             self.adb.run("shell", "am", "broadcast", "-a", "ADB_CLEAR_TEXT")
-            encoded = base64.b64encode(self.cfg.caption[:150].encode("utf-8")).decode("ascii")
+            encoded = base64.b64encode(expected.encode("utf-8")).decode("ascii")
             self.adb.run(
                 "shell", "am", "broadcast", "-a", "ADB_INPUT_B64",
                 "--es", "msg", encoded,
             )
             time.sleep(1)
+            current = self.dump("caption-adbkeyboard-readback")
+            current_field = find_id(current, EDITOR_ID)
+            if (current_field or {}).get("text") != expected:
+                # ADBKeyboard broadcasts can succeed with no text inserted.
+                # Only use the existing UIAutomator driver if its generic
+                # setFirstEditText action uniquely identifies the focused
+                # expected editor. Do not act on a competing popup/edit field.
+                bridge = os.getenv("KWAI_UP_UIAUTOMATOR_JAR", "").strip()
+                edits = [n for n in current if n.get("class") == "android.widget.EditText"]
+                if (not bridge or not current_field or current_field.get("focused") != "true"
+                        or len(edits) != 1 or edits[0].get("resource-id") != EDITOR_ID):
+                    raise KwaiUpError("caption-adbkeyboard-readback-mismatch")
+                local_jar = Path(bridge)
+                if not local_jar.is_file():
+                    raise KwaiUpError("caption-uiautomator-jar-missing")
+                remote_jar = "/data/local/tmp/anthares-kwai-ui-driver.jar"
+                self.adb.run("push", str(local_jar), remote_jar, timeout=45)
+                raw = self.adb.run(
+                    "shell", "uiautomator", "runtest", remote_jar,
+                    "-c", "us.anthares.tools.KwaiUiDriver#testAction",
+                    "-e", "action", "setFirstEditText",
+                    "-e", "value_base64", encoded,
+                    timeout=90, check=False,
+                )
+                if "ANTHARES_UI_OK action=setFirstEditText" not in raw or "OK (1 test)" not in raw:
+                    raise KwaiUpError("caption-uiautomator-set-text-failed")
+                current = self.dump("caption-uiautomator-readback")
+                if (find_id(current, EDITOR_ID) or {}).get("text") != expected:
+                    raise KwaiUpError("caption-uiautomator-readback-mismatch")
+            # Back must close an actually shown IME, not navigate away when a
+            # modal or the driver leaves the keyboard hidden.
+            ime_state = self.adb.run("shell", "dumpsys", "input_method", check=False)
+            if ((find_id(current, EDITOR_ID) or {}).get("focused") == "true"
+                    and re.search(r"\bmInputShown=true\b", ime_state)):
+                self.adb.run("shell", "input", "keyevent", "KEYCODE_BACK", check=False)
+                time.sleep(1)
+            return
         else:
             bridge = os.getenv("KWAI_UP_UIAUTOMATOR_JAR", "").strip()
             if bridge:
@@ -602,7 +746,13 @@ class Publisher:
         before = self.profile_fingerprints("20-before", cold=True)
         final, public_ok = self.navigate_to_final()
         self.fill_caption(final)
-        final = self.dump("21-ready")
+        final = self.dismiss_caption_return_dialog(self.dump("21-ready"), "21-ready")
+        if (os.getenv("KWAI_UP_CAPTION_INPUT_METHOD", "").strip().lower() == "adbkeyboard"
+                and self.cfg.caption
+                and (find_id(final, EDITOR_ID) or {}).get("text") != self.cfg.caption[:150]):
+            raise KwaiUpError("caption-final-readback-mismatch")
+        if self.blank_caption_required() and not self.caption_editor_blank(final):
+            raise KwaiUpError("caption-blank-final-readback-mismatch")
         post = find_id(final, FINAL_POST_ID)
         if not post:
             raise KwaiUpError("publish-control-not-ready")
@@ -614,6 +764,7 @@ class Publisher:
             "media_sha256": sha,
             "staged_name": name,
             "caption": self.cfg.caption,
+            "caption_optional": self.blank_caption_required(),
             "profile_before": before,
             "created_at": int(time.time()),
         }
@@ -629,6 +780,8 @@ class Publisher:
             raise KwaiUpError("ready-job-mismatch")
         if proof.get("caption") != self.cfg.caption:
             raise KwaiUpError("ready-caption-mismatch")
+        if self.blank_caption_required() and proof.get("caption_optional") is not True:
+            raise KwaiUpError("ready-blank-caption-proof-missing")
         # Read-only verification of an already attempted publication may run
         # hours later. Expiry still applies to prepare/commit to prevent stale posts.
         if self.cfg.mode != "verify" and int(time.time()) - int(proof.get("created_at", 0)) > 1200:
@@ -694,6 +847,17 @@ class Publisher:
         privacy = find_id(nodes, PRIVACY_ID)
         if not post or not field or not privacy or not activity.startswith("com.kwai.video/") or not any(a in activity for a in ("ShareActivity", "HomeActivity")):
             raise KwaiUpError("publish-boundary-lost")
+        if self.blank_caption_required():
+            if not self.caption_editor_blank(nodes):
+                raise KwaiUpError("caption-blank-precommit-mismatch")
+            exact_posts=[n for n in nodes if n.get("resource-id")==FINAL_POST_ID
+                         and n.get("enabled")=="true" and n.get("clickable")=="true"
+                         and center(n.get("bounds",""))]
+            exact_privacy=[n for n in nodes if n.get("resource-id")==PRIVACY_ID
+                           and n.get("text")=="Público" and center(n.get("bounds",""))]
+            if len(exact_posts)!=1 or len(exact_privacy)!=1:
+                raise KwaiUpError("caption-blank-public-boundary-mismatch")
+            post=exact_posts[0]
         self.emit("PUBLISH_REQUESTED", job=self.cfg.job_id)
         self.tap_node(post, 1)
         ok, evidence = self.verify_after_post(list(proof.get("profile_before", [])))
