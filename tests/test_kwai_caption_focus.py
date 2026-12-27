@@ -56,6 +56,27 @@ class CaptionFocusTests(unittest.TestCase):
                 p.fill_caption(initial)
         self.assertFalse(any('broadcast' in x.args for x in p.adb.run.call_args_list))
 
+    def test_blank_default_accepts_only_exact_hint_or_empty_actual_xml(self):
+        def parsed(text):
+            import xml.sax.saxutils as sx
+            value=sx.escape(text,{'"':'&quot;'})
+            return core.parse_nodes((f'<hierarchy><node resource-id="{core.EDITOR_ID}" class="android.widget.EditText" '
+                f'text="{value}" focused="true" focusable="true" clickable="true" enabled="true" bounds="[10,20][200,80]"/></hierarchy>').encode())
+        hint="Descreva sua publicação, adicione hashtags ou @amigos"
+        p=self.publisher();p.cfg.caption=""
+        self.assertTrue(p.caption_editor_blank(parsed(hint)))
+        self.assertTrue(p.caption_editor_blank(parsed("")))
+        self.assertFalse(p.caption_editor_blank(parsed("legenda anterior")))
+        self.assertFalse(p.caption_editor_blank(parsed(hint)+parsed("")))
+        with patch.dict(core.os.environ,{"KWAI_UP_CAPTION_OPTIONAL":"1"},clear=False):
+            p.fill_caption(parsed(hint))
+        p.adb.run.assert_not_called();p.tap_node.assert_not_called()
+        p.dump.side_effect=[parsed("legenda anterior"),parsed(hint)]
+        with patch.dict(core.os.environ,{"KWAI_UP_CAPTION_OPTIONAL":"1"},clear=False),patch.object(core.time,"sleep"):
+            p.fill_caption(parsed("legenda anterior"))
+        self.assertIn(("shell","am","broadcast","-a","ADB_CLEAR_TEXT"),[x.args for x in p.adb.run.call_args_list])
+        self.assertFalse(any("ADB_INPUT_B64" in x.args for x in p.adb.run.call_args_list))
+
     def test_hidden_ime_no_back_and_exact_caption(self):
         p=self.publisher()
         p.dump.side_effect=[[editor("placeholder")],[editor(CAPTION)]]
