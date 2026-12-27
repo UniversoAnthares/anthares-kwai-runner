@@ -572,7 +572,9 @@ class Publisher:
         while time.time() < deadline:
             final = self.dismiss_known_overlays(self.dump("14-final"), "14-final")
             activity = self.current_activity()
-            post = find_id(final, FINAL_POST_ID)
+            if self.blank_caption_required() and not self.caption_editor_blank(final):
+            raise KwaiUpError("caption-blank-final-readback-mismatch")
+        post = find_id(final, FINAL_POST_ID)
             field = find_id(final, EDITOR_ID) or next((n for n in final if n.get("resource-id") == EDITOR_ID), None)
             if post and field and activity.startswith("com.kwai.video/") and any(a in activity for a in ("ShareActivity", "HomeActivity")):
                 break
@@ -601,8 +603,42 @@ class Publisher:
             return self.dump(stage+"-return-dialog-cancelled")
         return nodes
 
+    @staticmethod
+    def caption_editor_blank(nodes):
+        # A focused Android EditText can expose its hint through XML text.
+        # Only accept an exact known Kwai hint or empty string, never arbitrary
+        # placeholder-like text, other fields, or multiple matching editors.
+        fields=[n for n in nodes if n.get("resource-id")==EDITOR_ID
+                and n.get("class")=="android.widget.EditText" and n.get("enabled")=="true"
+                and n.get("clickable")=="true" and n.get("focusable")=="true"
+                and center(n.get("bounds",""))]
+        if len(fields)!=1:return False
+        return fields[0].get("text") in ("","Descreva sua publicação, adicione hashtags ou @amigos")
+
+    def blank_caption_required(self):
+        return self.cfg.caption=="" and os.getenv("KWAI_UP_CAPTION_OPTIONAL")=="1"
+
+    def clear_optional_caption(self,nodes):
+        nodes=self.dismiss_caption_return_dialog(nodes,"caption-blank")
+        if self.caption_editor_blank(nodes):return
+        field=find_id(nodes,EDITOR_ID)
+        if not field or self.adb.run("shell","settings","get","secure","default_input_method").strip()!="com.android.adbkeyboard/.AdbIME":
+            raise KwaiUpError("caption-blank-clear-not-safe")
+        self.tap_node(field,1)
+        focused=self.dump("caption-blank-focus")
+        fields=[n for n in focused if n.get("resource-id")==EDITOR_ID
+                and n.get("class")=="android.widget.EditText" and n.get("enabled")=="true"
+                and n.get("focused")=="true" and n.get("focusable")=="true"
+                and center(n.get("bounds",""))]
+        if len(fields)!=1:raise KwaiUpError("caption-blank-editor-not-focused")
+        self.adb.run("shell","am","broadcast","-a","ADB_CLEAR_TEXT")
+        time.sleep(1)
+        if not self.caption_editor_blank(self.dump("caption-blank-readback")):
+            raise KwaiUpError("caption-blank-readback-mismatch")
+
     def fill_caption(self, nodes: list[dict[str, str]]) -> None:
         if not self.cfg.caption:
+            if self.blank_caption_required():self.clear_optional_caption(nodes)
             return
         nodes = self.dismiss_caption_return_dialog(nodes, "caption-entry")
         field = find_id(nodes, EDITOR_ID) or next((n for n in nodes if n.get("resource-id") == EDITOR_ID), None)
@@ -728,6 +764,7 @@ class Publisher:
             "media_sha256": sha,
             "staged_name": name,
             "caption": self.cfg.caption,
+            "caption_optional": self.blank_caption_required(),
             "profile_before": before,
             "created_at": int(time.time()),
         }
@@ -743,6 +780,8 @@ class Publisher:
             raise KwaiUpError("ready-job-mismatch")
         if proof.get("caption") != self.cfg.caption:
             raise KwaiUpError("ready-caption-mismatch")
+        if self.blank_caption_required() and proof.get("caption_optional") is not True:
+            raise KwaiUpError("ready-blank-caption-proof-missing")
         # Read-only verification of an already attempted publication may run
         # hours later. Expiry still applies to prepare/commit to prevent stale posts.
         if self.cfg.mode != "verify" and int(time.time()) - int(proof.get("created_at", 0)) > 1200:
@@ -808,6 +847,8 @@ class Publisher:
         privacy = find_id(nodes, PRIVACY_ID)
         if not post or not field or not privacy or not activity.startswith("com.kwai.video/") or not any(a in activity for a in ("ShareActivity", "HomeActivity")):
             raise KwaiUpError("publish-boundary-lost")
+        if self.blank_caption_required() and not self.caption_editor_blank(nodes):
+            raise KwaiUpError("caption-blank-precommit-mismatch")
         self.emit("PUBLISH_REQUESTED", job=self.cfg.job_id)
         self.tap_node(post, 1)
         ok, evidence = self.verify_after_post(list(proof.get("profile_before", [])))
