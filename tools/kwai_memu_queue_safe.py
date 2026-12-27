@@ -51,6 +51,17 @@ class QueuePublisher(safe.SafePublisher):
             print('KWAI_BASELINE_PUBLIC_POST_CAPTURED=1',flush=True)
         return fingerprints
 
+    @staticmethod
+    def browse_history_tip_close(nodes):
+        """Only a uniquely identified privacy tip's close control, never opt in."""
+        prefix='com.kwai.video.basis_extension:id/'
+        titles=[n for n in nodes if n.get('resource-id')==prefix+'browse_access_tip_dialog_title'
+                and ' '.join(n.get('text','').split())=='Histórico de navegação']
+        closes=[n for n in nodes if n.get('resource-id')==prefix+'browse_access_tip_dialog_close'
+                and n.get('clickable')=='true' and n.get('enabled')=='true'
+                and ku.center(n.get('bounds',''))]
+        return closes[0] if len(titles)==1 and len(closes)==1 else None
+
     def capture_first_profile_post(self,require_caption):
         """Read exact video title and public share URL from the first profile card."""
         nodes=self.dump('98-profile-before-select')
@@ -64,6 +75,12 @@ class QueuePublisher(safe.SafePublisher):
         wanted=self._caption_key(self.cfg.caption)[:55] if require_caption else ''
         for attempt in range(8):
             detail=self.dump('98-post-detail',screenshot=False)
+            close=self.browse_history_tip_close(detail)
+            if close is not None:
+                self.tap_node(close,1)
+                detail=self.dump('98-post-detail-after-privacy-tip',screenshot=False)
+                if self.browse_history_tip_close(detail) is not None:
+                    raise ku.KwaiUpError('post-link-privacy-tip-still-visible')
             blob=ku.text_blob(detail)
             share=next((n for n in detail if n.get('text','').casefold()=='compartilhar' and ku.center(n.get('bounds',''))),None)
             if share and (not require_caption or (len(wanted)>=25 and wanted in self._caption_key(blob))):
