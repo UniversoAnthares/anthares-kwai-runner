@@ -349,7 +349,7 @@ def aligned_sequence_proof(source: pathlib.Path, public: pathlib.Path) -> dict:
             raise ProofError("aligned_sequence_decode_unavailable")
         return int(round(pos)),cv2.resize(img,size,interpolation=cv2.INTER_AREA)
     def ph(gray):
-        thumbnail=cv2.resize(gray,(32,32),interpolation=cv2.INTER_AREA).astype(np.float32)
+        thumbnail=cv2.resize(gray,(32,32)).astype(np.float32)
         coeff=cv2.dct(thumbnail)[:8,:8].flatten()
         bits=coeff>np.median(coeff[1:])
         number=0
@@ -369,7 +369,7 @@ def aligned_sequence_proof(source: pathlib.Path, public: pathlib.Path) -> dict:
                 or abs(sa["frames"]-sb["frames"])>max(3,round(sa["frames"]*.01))
                 or abs(sa["duration"]-sb["duration"])>.20):
             raise ProofError("public_video_content_does_not_match_source")
-        scale=180/min(sa["width"],sa["height"])
+        scale=144/min(sa["width"],sa["height"])
         size=(int(round(sa["width"]*scale)),int(round(sa["height"]*scale)))
         if max(size)>600:raise ProofError("aligned_sequence_unsupported_aspect")
         samples=[];images_a=[];images_b=[];hash_a=[];hash_b=[]
