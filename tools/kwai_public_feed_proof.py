@@ -359,6 +359,14 @@ def prove(
     feed = get_feed(60 if caption_optional else 30)
     baseline = set(str(x) for x in (baseline_ids or []))
     now_ms = int(time.time() * 1000)
+    if caption_optional:
+        ids=[str(r['photo_id']) for r in feed]
+        dates=[int(r['created_ms']) for r in feed]
+        if (not ids or len(set(ids))!=len(ids) or not baseline.intersection(ids)
+                or any(not re.fullmatch(r'[0-9]{16,21}',x) for x in ids)
+                or any(r.get('account','').lower()!=HANDLE for r in feed)
+                or min(dates)>started_ms-120000 or not 0<started_ms<=now_ms+10000):
+            raise ProofError('captionless_profile_window_not_covered')
     eligible = []
     for row in feed:
         if row["photo_id"] in baseline:
@@ -371,7 +379,9 @@ def prove(
         if posted > now_ms + 2 * 60 * 1000:
             continue
         if started_ms:
-            if posted < started_ms - 8 * 60 * 1000 or posted > started_ms + 18 * 60 * 1000:
+            before=120000 if caption_optional else 8 * 60 * 1000
+            after=8 * 60 * 1000 if caption_optional else 18 * 60 * 1000
+            if posted < started_ms - before or posted > started_ms + after:
                 continue
         else:
             if posted < now_ms - 30 * 60 * 1000:
