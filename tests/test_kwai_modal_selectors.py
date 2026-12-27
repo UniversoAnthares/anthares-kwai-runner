@@ -3,6 +3,7 @@ import ast
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+import re
 import unicodedata
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -23,7 +24,7 @@ class Selectors(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.select=extract(Path('tools/kwai_memu_queue_safe.py'),'QueuePublisher',
-            {'browse_history_tip_close','post_share_node'}, {'ku':SimpleNamespace(center=center)})
+            {'browse_history_tip_close','post_share_node','direct_share_menu_node','share_receiver_node','chooser_resumed','fresh_share_receipt'}, {'ku':SimpleNamespace(center=center,KwaiUpError=ValueError),'re':re})
     def test_privacy_only_exact_unique(self):
         title=node(BASE+'browse_access_tip_dialog_title','Histórico de navegação')
         close=node(BASE+'browse_access_tip_dialog_close')
@@ -42,6 +43,33 @@ class Selectors(unittest.TestCase):
         label=node('legacy','Compartilhar')
         self.assertIs(self.select.post_share_node([label]),label)
         self.assertIsNone(self.select.post_share_node([label,label,forward]))
+    def test_direct_share_selectors(self):
+        more=node('com.kwai.video.basis:id/share_to_text','Mais')
+        self.assertIs(self.select.direct_share_menu_node([more]),more)
+        for nodes in ([more,more],[{**more,'enabled':'false'}],[node('different','Mais')]):
+            self.assertIsNone(self.select.direct_share_menu_node(nodes))
+        target=node('android:id/text1','Anthares Kwai Share Proof',clickable='false')
+        self.assertIs(self.select.share_receiver_node([node('other','Chrome'),target]),target)
+        self.assertIsNone(self.select.share_receiver_node([target,target]))
+        self.assertIsNone(self.select.share_receiver_node([{**target,'enabled':'false'}]))
+        self.assertTrue(self.select.chooser_resumed('mResumedActivity: ActivityRecord{abc u0 android/com.android.internal.app.ChooserActivity t123}'))
+        self.assertFalse(self.select.chooser_resumed('mResumedActivity: ActivityRecord{abc u0 com.android.chrome/com.google.android.apps.chrome.Main t123}'))
+        self.assertFalse(self.select.chooser_resumed('history android/com.android.internal.app.ChooserActivity'))
+        self.assertFalse(self.select.chooser_resumed('mResumedActivity: ActivityRecord{abc u0 android/com.android.internal.app.ChooserActivity t123}\\ntopResumedActivity=ActivityRecord{def u0 com.android.chrome/com.google.android.apps.chrome.Main t123}'))
+    def test_direct_share_fresh_receipts(self):
+        start=1800000000000
+        now=start+500
+        url='https://k.kwai.com/p/abc_DEF-123'
+        old=f'I/AntharesKwaiShare: DIRECT_SHARE_RECEIPT at_ms={start-1} url={url}'
+        fresh=f'I/AntharesKwaiShare: DIRECT_SHARE_RECEIPT at_ms={start+1} url={url}'
+        future=f'I/AntharesKwaiShare: DIRECT_SHARE_RECEIPT at_ms={now+10001} url={url}'
+        bad=f'I/AntharesKwaiShare: DIRECT_SHARE_RECEIPT at_ms={start+1} url=https://evil.example/p/abc'
+        self.assertIsNone(self.select.fresh_share_receipt('\\n'.join([old,future,bad]),start,now))
+        self.assertEqual(self.select.fresh_share_receipt('\\n'.join([old,fresh,fresh]),start,now),url)
+        self.assertIsNone(self.select.fresh_share_receipt(fresh+'?extra=1',start,now))
+        other=f'I/AntharesKwaiShare: DIRECT_SHARE_RECEIPT at_ms={start+2} url=https://k.kwai.com/p/different'
+        with self.assertRaisesRegex(ValueError,'ambiguous'):
+            self.select.fresh_share_receipt('\\n'.join([fresh,other]),start,now)
     def test_avatar_only_exact_unique_negative(self):
         method=extract(Path('kwai-up/kwai_up.py'),'Publisher',{'dismiss_known_overlays'},
             {'center':center,'unicodedata':unicodedata,
