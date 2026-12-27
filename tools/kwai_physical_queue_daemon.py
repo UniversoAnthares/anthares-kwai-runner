@@ -1,6 +1,27 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 import base64,hashlib,json,os,pathlib,re,socket,subprocess,sys,time,urllib.error,urllib.request
+
+def _kwai_hidden_kwargs(kwargs):
+    """Preserve existing options; console children must be silent on Windows."""
+    import os
+    if os.name == "nt":
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        info = kwargs.get("startupinfo") or subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
+def _kwai_hidden_run(*args, **kwargs):
+    return subprocess.run(*args, **_kwai_hidden_kwargs(kwargs))
+
+
+def _kwai_hidden_popen(*args, **kwargs):
+    return subprocess.Popen(*args, **_kwai_hidden_kwargs(kwargs))
+
+
 from cryptography.hazmat.primitives import hashes,serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from android_adb_inventory import online_devices
@@ -343,7 +364,7 @@ def log(msg):
    _LAST_QA_DISPATCH=now
    script=pathlib.Path(r'D:\AntharsWork\AntharesRemote\cortes-kwai-qa-p0-watchdog.ps1')
    if script.exists():
-    try:subprocess.Popen(['powershell.exe','-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',str(script)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    try:_kwai_hidden_popen(['powershell.exe','-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',str(script)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     except OSError:pass
 
 def compact(d):return json.dumps(d,separators=(',',':'),ensure_ascii=False)
@@ -379,7 +400,7 @@ def physical_adb_port():
  env=os.environ.copy();env['ADB_VENDOR_KEYS']=ADB_KEYS
  for port in tuple(dict.fromkeys([os.getenv('ANTHARES_PHYSICAL_ADB_PORT','5037'),'5037'])):
   try:
-   p=subprocess.run([ADB,'-P',port,'devices','-l'],capture_output=True,text=True,timeout=8,env=env,check=False)
+   p=_kwai_hidden_run([ADB,'-P',port,'devices','-l'],capture_output=True,text=True,timeout=8,env=env,check=False)
    if p.returncode==0 and any(x.get('model')==MODEL for x in online_devices(p.stdout or '')):
     _PORT_CACHE.update(port=port,until=time.time()+60);return port
   except (OSError,subprocess.SubprocessError):pass
@@ -387,7 +408,7 @@ def physical_adb_port():
  return '5037'
 def adb(*a,timeout=25,check=False):
  env=os.environ.copy(); env['ADB_VENDOR_KEYS']=ADB_KEYS
- return subprocess.run([ADB,'-P',physical_adb_port(),*a],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=timeout,check=check,env=env)
+ return _kwai_hidden_run([ADB,'-P',physical_adb_port(),*a],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=timeout,check=check,env=env)
 def devices():
  p=adb('devices','-l')
  return online_devices(p.stdout) if p.returncode==0 else []
@@ -667,7 +688,7 @@ def repair_pending():
     helper=ROOT/'tools'/'kwai_physical_public_proof.py'
     log('KWAI_PROOF_RECOVERY_START '+jid)
     try:
-     r=subprocess.run([PYTHON,str(helper),jid],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=220,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+     r=_kwai_hidden_run([PYTHON,str(helper),jid],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=220,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
      last=(r.stdout or '').splitlines()[-1][:150] if (r.stdout or '').splitlines() else 'no_stdout'
      pending=('KWAI_PUBLIC_PROFILE_INDEX_PENDING_RETRYABLE' in last or
               'KWAI_PUBLIC_MEDIA_MATCH_PENDING_RETRYABLE' in last or
@@ -711,7 +732,7 @@ def repair_pending():
 def process(job,serial):
  import datetime
  jid=str(job['id']);gen=int(job['lease_generation']);source_id=jid;env=jobenv(job,serial);log(f'JOB_START {jid} gen={gen}')
- p=subprocess.run([PYTHON,str(WORKER)],env=env,cwd=str(ROOT),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=1200,check=False)
+ p=_kwai_hidden_run([PYTHON,str(WORKER)],env=env,cwd=str(ROOT),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=1200,check=False)
  if p.stdout:
   for line in p.stdout.splitlines()[-80:]:log('WORKER '+line)
  if p.returncode==0:
@@ -757,7 +778,7 @@ def memu_identity_proven():
  if not script.is_file():return False
  for attempt in (1,2):
   try:
-   p=subprocess.run([PYTHON,str(script),'auth'],env=env,stdout=subprocess.PIPE,
+   p=_kwai_hidden_run([PYTHON,str(script),'auth'],env=env,stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,text=True,timeout=95,check=False)
    ok=p.returncode==0 and 'KWAI_UP_STATE=AUTHENTICATED_IDENTITY' in (p.stdout or '') and EXPECTED_ACCOUNT in (p.stdout or '').lower()
    reason=re.search(r'KWAI_UP_STATE=FAILED_SAFE REASON=([A-Za-z0-9_-]+)',p.stdout or '')
@@ -811,7 +832,7 @@ def sweep_unproven():
   env['ANTHARES_ADB']=ADB
   env['ANTHARES_PHYSICAL_ADB_PORT']=physical_adb_port()
   env['ANTHARES_PHYSICAL_ADB_SERIAL']=env.get('ANTHARES_PHYSICAL_ADB_SERIAL','993fce720408')
-  p=subprocess.run([PYTHON,str(script)],env=env,cwd=str(ROOT),
+  p=_kwai_hidden_run([PYTHON,str(script)],env=env,cwd=str(ROOT),
         capture_output=True,text=True,timeout=120,check=False,
         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
   for line in (p.stdout or '').splitlines()[-12:]:log('KWAI_UNPROVEN_PROOF '+line[:240])
@@ -940,7 +961,7 @@ def once():
     env['ANTHARES_MEMU_KWAI_AUTHENTICATED']='true'
     env['ANTHARES_MEMU_ADB_PORT']=os.environ.get('ANTHARES_MEMU_ADB_PORT','5037')
    try:
-    probe=subprocess.run([PYTHON,str(ROOT/'tools'/'android_device_adapters.py')],env=env,capture_output=True,text=True,timeout=35)
+    probe=_kwai_hidden_run([PYTHON,str(ROOT/'tools'/'android_device_adapters.py')],env=env,capture_output=True,text=True,timeout=35)
     devices=json.loads(probe.stdout) if probe.returncode==0 else {}
     fallback=devices.get('memu_android') or {}
     memu_ok=all(fallback.get(k) is True for k in ('healthy','ready','authenticated'))
@@ -982,10 +1003,10 @@ def lock():
  try:fd=os.open(str(LOCK),os.O_CREAT|os.O_EXCL|os.O_WRONLY);os.write(fd,str(os.getpid()).encode());return fd
  except FileExistsError:
   try:
-   pid=int(LOCK.read_text().strip());subprocess.run(['tasklist','/FI',f'PID eq {pid}'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=5)
+   pid=int(LOCK.read_text().strip());_kwai_hidden_run(['tasklist','/FI',f'PID eq {pid}'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=5)
   except Exception:pid=0
   if pid:
-   p=subprocess.run(['tasklist','/FI',f'PID eq {pid}'],stdout=subprocess.PIPE,text=True).stdout
+   p=_kwai_hidden_run(['tasklist','/FI',f'PID eq {pid}'],stdout=subprocess.PIPE,text=True).stdout
    if str(pid) in p:raise RuntimeError('daemon-already-running')
   LOCK.unlink(missing_ok=True);return lock()
 def daemon():
@@ -998,7 +1019,7 @@ def daemon():
  def parent_is_alive():
   if parent_pid<=0:return True
   try:
-   result=subprocess.run(['tasklist','/FI','PID eq '+str(parent_pid)],capture_output=True,text=True,timeout=8)
+   result=_kwai_hidden_run(['tasklist','/FI','PID eq '+str(parent_pid)],capture_output=True,text=True,timeout=8)
    return result.returncode==0 and str(parent_pid) in (result.stdout or '')
   except Exception:return False
  def launch_secondary():
@@ -1010,7 +1031,7 @@ def daemon():
                   ANTHARES_KWAI_FORCE_MEMU='0',
                   ANTHARES_KWAI_PHYSICAL_PRIMARY_EXCLUSIVE='1',
                   ANTHARES_PHYSICAL_ADB_PORT='5038')
-  return subprocess.Popen([PYTHON,str(pathlib.Path(__file__).resolve()),'daemon'],env=childenv,
+  return _kwai_hidden_popen([PYTHON,str(pathlib.Path(__file__).resolve()),'daemon'],env=childenv,
                           stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                           creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
  last_tick=0
