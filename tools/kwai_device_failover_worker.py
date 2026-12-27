@@ -299,7 +299,6 @@ def verify_memu_standby_identity() -> bool:
     """Prove MEmu Kwai profile before standby promotion; never assume auth."""
     serial = os.getenv("ANTHARES_MEMU_ADB_SERIAL", "127.0.0.1:21543")
     env = os.environ.copy()
-    env['ADB_SERVER_PORT']='5037'; env['ADB_SERVER_SOCKET']='tcp:127.0.0.1:5037'
     env["KWAI_UP_ADB_SERIAL"] = serial
     env["KWAI_UP_PACKAGE"] = "com.kwai.video"
     env["KWAI_UP_EXPECTED_ACCOUNT"] = os.getenv("KWAI_EXPECTED_ACCOUNT", "lucasrosalem")
@@ -308,6 +307,8 @@ def verify_memu_standby_identity() -> bool:
         env["PATH"] = str(pathlib.Path(adb).parent) + os.pathsep + env.get("PATH", "")
     if not ensure_memu_transport(adb or 'adb', serial):
         return False
+    port = os.environ.get('ANTHARES_MEMU_ADB_PORT','5037')
+    env.update(ANTHARES_MEMU_ADB_PORT=port, ADB_SERVER_PORT=port, ADB_SERVER_SOCKET='tcp:127.0.0.1:'+port)
     script = ROOT / "kwai-up" / "kwai_up_safe.py"
     if not script.is_file():
         return False
@@ -375,7 +376,10 @@ def memu_caption_input(value: str) -> str:
 
 def prepare_memu(media):
     env=os.environ.copy()
-    env['ADB_SERVER_PORT']='5037'; env['ADB_SERVER_SOCKET']='tcp:127.0.0.1:5037'
+    port = os.environ.get('ANTHARES_MEMU_ADB_PORT','5037')
+    if port not in ('5037','5038'):
+        return False, 'invalid MEmu ADB port', env
+    env.update(ANTHARES_MEMU_ADB_PORT=port, ADB_SERVER_PORT=port, ADB_SERVER_SOCKET='tcp:127.0.0.1:'+port)
     job=required('KWAI_QUEUE_JOB_ID')
     env.update({'KWAI_UP_JOB_ID':job,'KWAI_UP_MEDIA':str(media),
         'KWAI_UP_ADB_SERIAL':required('ANTHARES_MEMU_ADB_SERIAL'),

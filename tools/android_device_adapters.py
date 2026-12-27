@@ -15,16 +15,41 @@ from dataclasses import dataclass, asdict
 from typing import Callable, Optional
 
 
+def select_memu_adb_port(adb, serial, run=subprocess.run):
+    """Return the active transport for this exact MEmu serial, without restarting ADB."""
+    if not serial or not serial.startswith('127.0.0.1:'):
+        return None
+    preferred = os.getenv('ANTHARES_MEMU_ADB_PORT', '5037')
+    ports = tuple(dict.fromkeys(p for p in (preferred, '5037', '5038') if p in ('5037', '5038')))
+    for port in ports:
+        try:
+            state = run([adb, '-P', port, '-s', serial, 'get-state'],
+                        capture_output=True, text=True, timeout=7, check=False)
+            if state.returncode == 0 and state.stdout.strip() == 'device':
+                return port
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return None
+
+
 def ensure_memu_transport(adb, serial, run=subprocess.run):
     """Recover the canonical MEmu4 standby only before publication STARTED."""
+    def remember():
+        port = select_memu_adb_port(adb, serial, run)
+        if port:
+            os.environ['ANTHARES_MEMU_ADB_PORT'] = port
+        return bool(port)
+    # A healthy interactive standby is already the owner of the transport.
+    # Never restart its ADB server or the emulator just to force port 5037.
+    if remember():
+        return True
     def command(args, timeout=20):
         env=os.environ.copy()
         env['ADB_SERVER_PORT']='5037'
         env['ADB_SERVER_SOCKET']='tcp:127.0.0.1:5037'
         return run(args, capture_output=True, text=True, timeout=timeout, check=False, env=env)
     command([adb, '-P', '5037', 'connect', serial])
-    state = command([adb, '-P', '5037', '-s', serial, 'get-state'])
-    if state.returncode == 0 and state.stdout.strip() == 'device':
+    if remember():
         return True
     runtime = Path(__file__).resolve().parents[1] / 'windows' / 'android-runtime' / 'anthares-android-runtime.ps1'
     if not runtime.is_file():
@@ -32,10 +57,10 @@ def ensure_memu_transport(adb, serial, run=subprocess.run):
     command(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
              '-File', str(runtime), '-Command', 'recover', '-Target', 'memu',
              '-PublicationState', 'LEASED', '-AllowBackendStart'], timeout=150)
+    if remember():
+        return True
     command([adb, '-P', '5037', 'connect', serial])
-    state = command([adb, '-P', '5037', '-s', serial, 'get-state'])
-    return state.returncode == 0 and state.stdout.strip() == 'device'
-
+    return remember()
 
 @dataclass
 class ExecutorStatus:
@@ -70,7 +95,7 @@ class AdbDeviceAdapter:
         self._run = run
 
     def _adb(self, *args: str, timeout: int = 15) -> subprocess.CompletedProcess:
-        port = os.getenv('ANTHARES_PHYSICAL_ADB_PORT','5038') if self.executor_id == 'physical_android' else '5037'
+        port = os.getenv('ANTHARES_PHYSICAL_ADB_PORT','5038') if self.executor_id == 'physical_android' else getattr(self, '_selected_memu_port', os.getenv('ANTHARES_MEMU_ADB_PORT','5037'))
         cmd = [self.adb, '-P', port]
         if self.serial:
             cmd.extend(["-s", self.serial])
@@ -214,6 +239,12 @@ class MEmuAdapter(AdbDeviceAdapter):
             adb=os.environ.get("ANTHARES_ADB", "adb"),
             package=os.environ.get("ANTHARES_MEMU_KWAI_PACKAGE", cls.default_package),
         )
+
+    def probe(self) -> ExecutorStatus:
+        if self.serial:
+            port = select_memu_adb_port(self.adb, self.serial, self._run)
+            self._selected_memu_port = port or '5037'
+        return super().probe()
 
     def auth_env_name(self) -> str:
         return "ANTHARES_MEMU_KWAI_AUTHENTICATED"
