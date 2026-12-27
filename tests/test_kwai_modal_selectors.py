@@ -55,7 +55,7 @@ class Selectors(unittest.TestCase):
         self.assertTrue(self.select.chooser_resumed('mResumedActivity: ActivityRecord{abc u0 android/com.android.internal.app.ChooserActivity t123}'))
         self.assertFalse(self.select.chooser_resumed('mResumedActivity: ActivityRecord{abc u0 com.android.chrome/com.google.android.apps.chrome.Main t123}'))
         self.assertFalse(self.select.chooser_resumed('history android/com.android.internal.app.ChooserActivity'))
-        self.assertFalse(self.select.chooser_resumed('mResumedActivity: ActivityRecord{abc u0 android/com.android.internal.app.ChooserActivity t123}\\ntopResumedActivity=ActivityRecord{def u0 com.android.chrome/com.google.android.apps.chrome.Main t123}'))
+        self.assertFalse(self.select.chooser_resumed('mResumedActivity: ActivityRecord{abc u0 android/com.android.internal.app.ChooserActivity t123}\ntopResumedActivity=ActivityRecord{def u0 com.android.chrome/com.google.android.apps.chrome.Main t123}'))
     def test_direct_share_fresh_receipts(self):
         start=1800000000000
         now=start+500
@@ -64,12 +64,12 @@ class Selectors(unittest.TestCase):
         fresh=f'I/AntharesKwaiShare: DIRECT_SHARE_RECEIPT at_ms={start+1} url={url}'
         future=f'I/AntharesKwaiShare: DIRECT_SHARE_RECEIPT at_ms={now+10001} url={url}'
         bad=f'I/AntharesKwaiShare: DIRECT_SHARE_RECEIPT at_ms={start+1} url=https://evil.example/p/abc'
-        self.assertIsNone(self.select.fresh_share_receipt('\\n'.join([old,future,bad]),start,now))
-        self.assertEqual(self.select.fresh_share_receipt('\\n'.join([old,fresh,fresh]),start,now),url)
+        self.assertIsNone(self.select.fresh_share_receipt('\n'.join([old,future,bad]),start,now))
+        self.assertEqual(self.select.fresh_share_receipt('\n'.join([old,fresh,fresh]),start,now),url)
         self.assertIsNone(self.select.fresh_share_receipt(fresh+'?extra=1',start,now))
         other=f'I/AntharesKwaiShare: DIRECT_SHARE_RECEIPT at_ms={start+2} url=https://k.kwai.com/p/different'
         with self.assertRaisesRegex(ValueError,'ambiguous'):
-            self.select.fresh_share_receipt('\\n'.join([fresh,other]),start,now)
+            self.select.fresh_share_receipt('\n'.join([fresh,other]),start,now)
     def test_avatar_only_exact_unique_negative(self):
         method=extract(Path('kwai-up/kwai_up.py'),'Publisher',{'dismiss_known_overlays'},
             {'center':center,'unicodedata':unicodedata,
