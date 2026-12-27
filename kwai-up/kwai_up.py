@@ -306,6 +306,18 @@ class Publisher:
             self.adb.run('shell','input','keyevent','4',check=False)
             time.sleep(1)
             return self.dump(stage+'-golds-dismissed')
+        # The bonus upsell is not an auth prompt. Require both its specific
+        # heading/sentence and exact CTA; dismiss only with Android Back.
+        bonus_texts = [
+            " ".join("".join(c for c in unicodedata.normalize("NFKD", t)
+                             if not unicodedata.combining(c)).split())
+            for t in texts
+        ]
+        if (any(t.startswith("aumento dos bonus! venha e ganhe") for t in bonus_texts)
+                and "ver meus bonus" in bonus_texts):
+            self.adb.run('shell','input','keyevent','4',check=False)
+            time.sleep(1)
+            return self.dump(stage+'-bonus-promo-dismissed')
         for rid in (NOTIFICATION_CLOSE_ID, CREATOR_GUIDE_CLOSE_ID):
             node = find_id(nodes, rid)
             if node:
