@@ -33,6 +33,29 @@ class CaptionFocusTests(unittest.TestCase):
         p.adb.run.side_effect=run
         return p
 
+    def test_real_xml_parse_preserves_focus_gate(self):
+        def parsed(text,focused):
+            import xml.sax.saxutils as sx
+            value=sx.escape(text,{'"':'&quot;'})
+            xml=(f'<hierarchy><node resource-id="{core.EDITOR_ID}" class="android.widget.EditText" '
+                 f'text="{value}" focused="{focused}" focusable="true" clickable="true" enabled="true" bounds="[10,20][200,80]"/></hierarchy>')
+            return core.parse_nodes(xml.encode('utf-8'))
+        initial=parsed('placeholder','false')
+        actual=parsed('placeholder','true')
+        self.assertEqual(actual[0]['focused'],'true')
+        self.assertEqual(actual[0]['focusable'],'true')
+        p=self.publisher()
+        p.dump.side_effect=[actual,parsed(CAPTION,'true')]
+        with patch.dict(core.os.environ,{"KWAI_UP_CAPTION_INPUT_METHOD":"adbkeyboard"},clear=False),patch.object(core.time,"sleep"):
+            p.fill_caption(initial)
+        self.assertIn(("shell","am","broadcast","-a","ADB_CLEAR_TEXT"),[x.args for x in p.adb.run.call_args_list])
+        p=self.publisher()
+        p.dump.return_value=initial
+        with patch.dict(core.os.environ,{"KWAI_UP_CAPTION_INPUT_METHOD":"adbkeyboard"},clear=False),patch.object(core.time,"sleep"):
+            with self.assertRaisesRegex(core.KwaiUpError,"caption-editor-not-focused"):
+                p.fill_caption(initial)
+        self.assertFalse(any('broadcast' in x.args for x in p.adb.run.call_args_list))
+
     def test_hidden_ime_no_back_and_exact_caption(self):
         p=self.publisher()
         p.dump.side_effect=[[editor("placeholder")],[editor(CAPTION)]]
