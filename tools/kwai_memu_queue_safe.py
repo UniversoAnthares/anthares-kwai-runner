@@ -188,13 +188,13 @@ class QueuePublisher(safe.SafePublisher):
             try:
                 self.verify_identity(force_stop=False)
                 self.after_fingerprints=self.profile_fingerprints('99-queue-profile-proof',cold=False)
-                url=self.capture_first_profile_post(require_caption=True)
+                url=self.capture_first_profile_post(require_caption=not self.blank_caption_required())
                 if url==baseline:
                     last_error='same-public-url-as-before'
                 else:
                     self.public_url=url
                     print('KWAI_NEW_POST_PUBLIC_URL='+url,flush=True)
-                    return True,'memu-exact-caption-new-public-url'
+                    return True,('memu-captionless-new-public-url-needs-source-frame-proof' if self.blank_caption_required() else 'memu-exact-caption-new-public-url')
             except ku.HumanVerification:raise
             except (ku.KwaiUpError,OSError) as exc:
                 last_error=ku.safe_token(str(exc),'read-only-public-url-proof-failed')
@@ -222,11 +222,15 @@ def main():
             raise ku.KwaiUpError('post-link-baseline-capture-required')
         ready=json.loads(pub.ready_file.read_text(encoding='utf-8'))
         ready['profile_before_url']=baseline
-        pub.ready_file.write_text(json.dumps(ready,ensure_ascii=False,indent=2),encoding='utf-8')
         nodes = pub.dump('22-caption-proof')
         field = ku.find_id(nodes, ku.EDITOR_ID) or next((n for n in nodes if n.get('resource-id')==ku.EDITOR_ID), {})
-        if ' '.join(field.get('text','').split()) != ' '.join(cfg.caption[:150].split()):
+        if pub.blank_caption_required():
+            if not pub.caption_editor_blank(nodes):raise ku.KwaiUpError('caption-blank-proof-mismatch')
+            ready['caption_optional']=True
+            ready['caption_editor_blank_verified']=True
+        elif ' '.join(field.get('text','').split()) != ' '.join(cfg.caption[:150].split()):
             raise ku.KwaiUpError('caption-proof-mismatch')
+        save_proof(pub.ready_file,ready)
         return 0
     if mode == 'commit':
         # Verify ready/media identity before recording the irreversible attempt.
@@ -244,10 +248,12 @@ def main():
         save_proof(cfg.artifacts/'public-link-proof.json',{
             'ok':True,'expected_account':pub.expected_account().lstrip('@').lower(),
             'public_url':url,'caption':cfg.caption,'job_id':cfg.job_id,
-            'kind':'kwai_exact_account_caption_distinct_url',
+            'caption_optional':pub.blank_caption_required(),
+            'kind':('kwai_exact_account_distinct_url_captionless' if pub.blank_caption_required() else 'kwai_exact_account_caption_distinct_url'),
             'timestamp':int(time.time())})
         save_proof(path, {'state':'verified','publication_attempted':True,'job_id':cfg.job_id,
-            'verification_evidence':'memu-exact-caption-new-public-url', 'public_url':getattr(pub,'public_url',None),
+            'caption':cfg.caption,'caption_optional':pub.blank_caption_required(),
+            'verification_evidence':('memu-captionless-new-public-url-needs-source-frame-proof' if pub.blank_caption_required() else 'memu-exact-caption-new-public-url'), 'public_url':getattr(pub,'public_url',None),
             'profile_verification':{'account':pub.expected_account().lstrip('@').lower(),
                 'caption':cfg.caption,'post_time':str(int(time.time())),
                 'fingerprints':pub.after_fingerprints,
