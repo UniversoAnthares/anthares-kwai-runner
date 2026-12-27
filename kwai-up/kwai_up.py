@@ -847,8 +847,17 @@ class Publisher:
         privacy = find_id(nodes, PRIVACY_ID)
         if not post or not field or not privacy or not activity.startswith("com.kwai.video/") or not any(a in activity for a in ("ShareActivity", "HomeActivity")):
             raise KwaiUpError("publish-boundary-lost")
-        if self.blank_caption_required() and not self.caption_editor_blank(nodes):
-            raise KwaiUpError("caption-blank-precommit-mismatch")
+        if self.blank_caption_required():
+            if not self.caption_editor_blank(nodes):
+                raise KwaiUpError("caption-blank-precommit-mismatch")
+            exact_posts=[n for n in nodes if n.get("resource-id")==FINAL_POST_ID
+                         and n.get("enabled")=="true" and n.get("clickable")=="true"
+                         and center(n.get("bounds",""))]
+            exact_privacy=[n for n in nodes if n.get("resource-id")==PRIVACY_ID
+                           and n.get("text")=="Público" and center(n.get("bounds",""))]
+            if len(exact_posts)!=1 or len(exact_privacy)!=1:
+                raise KwaiUpError("caption-blank-public-boundary-mismatch")
+            post=exact_posts[0]
         self.emit("PUBLISH_REQUESTED", job=self.cfg.job_id)
         self.tap_node(post, 1)
         ok, evidence = self.verify_after_post(list(proof.get("profile_before", [])))
