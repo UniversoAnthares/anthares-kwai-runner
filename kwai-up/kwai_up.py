@@ -7,6 +7,27 @@ import json
 import os
 import re
 import subprocess
+
+def _kwai_hidden_kwargs(kwargs):
+    """Preserve existing options; console children must be silent on Windows."""
+    import os
+    if os.name == "nt":
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        info = kwargs.get("startupinfo") or subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
+def _kwai_hidden_run(*args, **kwargs):
+    return subprocess.run(*args, **_kwai_hidden_kwargs(kwargs))
+
+
+def _kwai_hidden_popen(*args, **kwargs):
+    return subprocess.Popen(*args, **_kwai_hidden_kwargs(kwargs))
+
+
 import sys
 import time
 import unicodedata
@@ -99,7 +120,7 @@ class ADB:
         return cmd
 
     def run(self, *args: str, timeout: int = 45, check: bool = True) -> str:
-        p = subprocess.run(
+        p = _kwai_hidden_run(
             self._base() + list(args),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -111,7 +132,7 @@ class ADB:
         return p.stdout
 
     def binary(self, *args: str, timeout: int = 45, check: bool = True) -> bytes:
-        p = subprocess.run(
+        p = _kwai_hidden_run(
             self._base() + list(args),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
