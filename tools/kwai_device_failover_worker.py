@@ -20,6 +20,27 @@ import os
 import pathlib
 import re
 import subprocess
+
+def _kwai_hidden_kwargs(kwargs):
+    """Preserve existing options; console children must be silent on Windows."""
+    import os
+    if os.name == "nt":
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        info = kwargs.get("startupinfo") or subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
+def _kwai_hidden_run(*args, **kwargs):
+    return subprocess.run(*args, **_kwai_hidden_kwargs(kwargs))
+
+
+def _kwai_hidden_popen(*args, **kwargs):
+    return subprocess.Popen(*args, **_kwai_hidden_kwargs(kwargs))
+
+
 import sys
 import tempfile
 import time
@@ -153,7 +174,7 @@ def download_media(url: str) -> pathlib.Path:
     command=["curl.exe","--fail","--location","--silent","--show-error",
              "--connect-timeout","8","--max-time","65","--retry","1",
              "--output",str(target),url]
-    proc=subprocess.run(command,capture_output=True,text=True,timeout=78)
+    proc=_kwai_hidden_run(command,capture_output=True,text=True,timeout=78)
     if proc.returncode or not target.is_file() or target.stat().st_size<1024:
         raise RuntimeError("KWAI_MEDIA_DOWNLOAD_FAILED:"+str(proc.returncode))
     return target
@@ -209,7 +230,7 @@ def physical_env(media: pathlib.Path) -> dict:
 
 
 def run_process(args: list[str], env: dict, timeout: int = 420) -> tuple[int, str]:
-    p = subprocess.run(args, cwd=str(ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout, check=False)
+    p = _kwai_hidden_run(args, cwd=str(ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout, check=False)
     out = p.stdout or ""
     if out:
         print(out, end="" if out.endswith("\n") else "\n", flush=True)
@@ -314,7 +335,7 @@ def verify_memu_standby_identity() -> bool:
         return False
     for attempt in range(1, 3):
         try:
-            result = subprocess.run([sys.executable, str(script), "auth"], cwd=str(ROOT),
+            result = _kwai_hidden_run([sys.executable, str(script), "auth"], cwd=str(ROOT),
                                     env=env, capture_output=True, text=True, timeout=95, check=False)
             output = result.stdout or ""
             verified = (
@@ -426,12 +447,12 @@ def finalize_verified_publish(job_id: str, executor: str, source_media: pathlib.
         # Copy its official share URL through the authorized HID and existing
         # Chrome clipboard control, without installing a receiver application.
         short_helper=ROOT/"tools"/"kwai_phone_share_clipboard.py"
-        copy=subprocess.run([sys.executable,str(short_helper),job_id],
+        copy=_kwai_hidden_run([sys.executable,str(short_helper),job_id],
             capture_output=True,text=True,timeout=110)
         print(("KWAI_PUBLIC_SHARE_COPIED=PASS" if copy.returncode==0 else
                "KWAI_PUBLIC_SHARE_COPY_PENDING")+" "+str((copy.stdout or "")[-230:]),flush=True)
         proof=ROOT/"tools"/"kwai_physical_public_proof.py"
-        proc=subprocess.run([sys.executable,str(proof),job_id,str(source_media)],
+        proc=_kwai_hidden_run([sys.executable,str(proof),job_id,str(source_media)],
             capture_output=True,text=True,timeout=350)
         if proc.returncode!=0 or "KWAI_PUBLIC_VIDEO_PROVEN" not in (proc.stdout or ""):
             print("KWAI_PHYSICAL_PUBLIC_PROOF_PENDING "+str((proc.stdout or proc.stderr or "")[-400:]),flush=True)
