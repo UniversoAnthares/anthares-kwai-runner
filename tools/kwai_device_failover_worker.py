@@ -408,6 +408,9 @@ def memu_caption_input(value: str) -> str:
 
 def prepare_memu(media):
     env=os.environ.copy()
+    if (kwai_caption_env()['KWAI_UP_CAPTION_OPTIONAL']=='1'
+            and os.getenv('ANTHARES_KWAI_CAPTIONLESS_CALLBACK_CONTRACT')!='source_frame_v1'):
+        return False,'kwai_captionless_callback_not_proven',env
     port = os.environ.get('ANTHARES_MEMU_ADB_PORT','5037')
     if port not in ('5037','5038'):
         return False, 'invalid MEmu ADB port', env
