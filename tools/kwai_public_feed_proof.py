@@ -373,10 +373,10 @@ def aligned_sequence_proof(source: pathlib.Path, public: pathlib.Path) -> dict:
         size=(int(round(sa["width"]*scale)),int(round(sa["height"]*scale)))
         if max(size)>600:raise ProofError("aligned_sequence_unsupported_aspect")
         samples=[];images_a=[];images_b=[];hash_a=[];hash_b=[]
-        # Fixed source fractions: 1/16 ... 15/16. Public index is the same
+        # Fixed source fractions: 8%, 14%, ... 92%. Public index is the same
         # absolute source time at its own FPS, never best-of-many frames.
         for index in range(1,16):
-            ia=int(round((sa["frames"]-1)*index/16))
+            ia=int(round((sa["frames"]-1)*(8+6*(index-1))/100))
             ib=int(round(ia*sb["fps"]/sa["fps"]))
             if not 0<=ib<sb["frames"]:raise ProofError("aligned_sequence_time_outside_media")
             actual_a,im_a=read(a,ia,size);actual_b,im_b=read(b,ib,size)
