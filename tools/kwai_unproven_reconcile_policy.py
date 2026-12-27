@@ -2,6 +2,27 @@
 """No-retry Kwai reconciliation sweep. All video decoding is in RAM."""
 from __future__ import annotations
 import datetime, hashlib, json, os, pathlib, re, subprocess, sys, time, urllib.request
+
+def _kwai_hidden_kwargs(kwargs):
+    """Preserve existing options; console children must be silent on Windows."""
+    import os
+    if os.name == "nt":
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        info = kwargs.get("startupinfo") or subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
+def _kwai_hidden_run(*args, **kwargs):
+    return subprocess.run(*args, **_kwai_hidden_kwargs(kwargs))
+
+
+def _kwai_hidden_popen(*args, **kwargs):
+    return subprocess.Popen(*args, **_kwai_hidden_kwargs(kwargs))
+
+
 import xml.etree.ElementTree as ET
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
@@ -15,7 +36,7 @@ PORT=os.environ.get('ANTHARES_PHYSICAL_ADB_PORT','5037')
 TEMP='/data/local/tmp/anthares-cortes-unproven-auth-profile.xml'
 
 def adb(*args,timeout=15,check=True):
- p=subprocess.run([ADB,'-P',PORT,'-s',SERIAL,*args],capture_output=True,
+ p=_kwai_hidden_run([ADB,'-P',PORT,'-s',SERIAL,*args],capture_output=True,
                   timeout=timeout)
  if check and p.returncode:raise RuntimeError('ANDROID_READONLY_AUTH_UNAVAILABLE')
  return p
