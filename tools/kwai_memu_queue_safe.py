@@ -98,26 +98,81 @@ class QueuePublisher(safe.SafePublisher):
             time.sleep(2)
         self.tap_node(share,2)
         menu=self.dump('98-post-share-menu',screenshot=False)
-        copy=next((n for n in menu if 'copiar link' in n.get('text','').casefold() and ku.center(n.get('bounds',''))),None)
-        if not copy:raise ku.KwaiUpError('post-link-copy-command-missing')
-        self.tap_node(copy,1)
-        self.adb.run('shell','am','start','-a','android.intent.action.VIEW','-d','about:blank','-p','com.android.chrome',timeout=35)
-        time.sleep(2)
-        bar=None
-        for attempt in range(6):
-            browser=self.dump('98-browser-clipboard',screenshot=False)
-            bar=next((n for n in browser if n.get('resource-id')=='com.android.chrome:id/url_bar' and ku.center(n.get('bounds',''))),None)
-            if bar:break
-            time.sleep(1)
-        if not bar:raise ku.KwaiUpError('post-link-chrome-address-bar-missing')
-        self.tap_node(bar,1)
-        self.adb.run('shell','input','keyevent','279')
-        time.sleep(1)
-        browser=self.dump('98-browser-url-proof',screenshot=False)
-        bar=next((n for n in browser if n.get('resource-id')=='com.android.chrome:id/url_bar'),None)
-        match=re.search(r'https?://k[.]kwai[.]com/p/[A-Za-z0-9_-]+',(bar or {}).get('text',''))
-        if not match:raise ku.KwaiUpError('post-link-public-url-missing')
-        return match.group(0)
+        return self.direct_share_receipt(menu)
+
+    @staticmethod
+    def direct_share_menu_node(nodes):
+        matches=[n for n in nodes
+                 if n.get('resource-id')=='com.kwai.video.basis:id/share_to_text'
+                 and ' '.join(n.get('text','').split())=='Mais'
+                 and n.get('clickable')=='true' and n.get('enabled')=='true'
+                 and ku.center(n.get('bounds',''))]
+        return matches[0] if len(matches)==1 else None
+
+    @staticmethod
+    def share_receiver_node(nodes):
+        # Android chooser can render the label as a non-clickable child of the
+        # clickable app tile; its exact enabled label bounds are safe to tap.
+        matches=[n for n in nodes if ' '.join(n.get('text','').split())=='Anthares Kwai Share Proof'
+                 and n.get('enabled')=='true' and ku.center(n.get('bounds',''))]
+        return matches[0] if len(matches)==1 else None
+
+    @staticmethod
+    def chooser_resumed(activity):
+        components=[]
+        for line in activity.splitlines():
+            if re.search(r'\b(?:mResumedActivity|topResumedActivity|ResumedActivity)\s*[:=]',line):
+                matches=re.findall(r'\b([A-Za-z0-9_.]+/[A-Za-z0-9_.$]+)\b',line)
+                components.extend(matches)
+        return set(components)=={'android/com.android.internal.app.ChooserActivity'}
+
+    @staticmethod
+    def fresh_share_receipt(log, started_ms, now_ms):
+        receipts=set()
+        for line in log.splitlines():
+            match=re.search(r'\bDIRECT_SHARE_RECEIPT at_ms=(\d{10,16}) url=(https://k[.]kwai[.]com/p/[A-Za-z0-9_-]+)\s*$',line)
+            if not match:continue
+            timestamp,url=int(match.group(1)),match.group(2)
+            if started_ms<=timestamp<=now_ms+10000:
+                receipts.add((timestamp,url))
+        if len(receipts)>1:
+            raise ku.KwaiUpError('post-link-direct-share-ambiguous')
+        return next(iter(receipts))[1] if receipts else None
+
+    def direct_share_receipt(self,menu):
+        # The existing device-specific signed receiver is a prerequisite.
+        # No browser, clipboard, ToS acceptance, installation, or external app
+        # selection is performed here. A missing receiver fails closed.
+        path=self.adb.run('shell','pm','path','us.anthares.shareproof',timeout=10)
+        if not any(re.fullmatch(r'package:/[^\r\n]+[.]apk',line.strip()) for line in path.splitlines()):
+            raise ku.KwaiUpError('post-link-direct-share-receiver-missing')
+        more=self.direct_share_menu_node(menu)
+        if more is None:
+            raise ku.KwaiUpError('post-link-direct-share-menu-missing')
+        started_ms=int(time.time()*1000)
+        self.tap_node(more,1)
+        deadline=time.monotonic()+25
+        chooser_selected=False
+        while time.monotonic()<deadline:
+            log=self.adb.run('logcat','-d','-s','AntharesKwaiShare:I','*:S',timeout=8)
+            receipt=self.fresh_share_receipt(log,started_ms,int(time.time()*1000))
+            if receipt:return receipt
+            if not chooser_selected:
+                activity=self.adb.run('shell','dumpsys','activity','activities',timeout=8)
+                if self.chooser_resumed(activity):
+                    chooser=self.dump('98-post-direct-share-chooser',screenshot=False)
+                    target=self.share_receiver_node(chooser)
+                    if target is None:
+                        raise ku.KwaiUpError('post-link-direct-share-target-not-unique')
+                    # Re-confirm the exact resumed chooser immediately before selection.
+                    activity=self.adb.run('shell','dumpsys','activity','activities',timeout=8)
+                    if not self.chooser_resumed(activity):
+                        raise ku.KwaiUpError('post-link-direct-share-chooser-changed')
+                    self.tap_node(target,1)
+                    chooser_selected=True
+            time.sleep(0.5)
+        raise ku.KwaiUpError('post-link-direct-share-receipt-missing')
+
 
     def verify_after_post(self,before):
         """Post proof is exact caption + different public URL on verified account."""
