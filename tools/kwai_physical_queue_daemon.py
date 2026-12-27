@@ -748,6 +748,8 @@ def memu_identity_proven():
  env=os.environ.copy()
  serial=env.get('ANTHARES_MEMU_ADB_SERIAL','127.0.0.1:21543')
  if not ensure_memu_transport(ADB,serial):return False
+ port=os.environ.get('ANTHARES_MEMU_ADB_PORT','5037')
+ env.update(ANTHARES_MEMU_ADB_PORT=port,ADB_SERVER_PORT=port,ADB_SERVER_SOCKET='tcp:127.0.0.1:'+port)
  env.update({'KWAI_UP_ADB_SERIAL':serial,'KWAI_UP_PACKAGE':'com.kwai.video',
              'KWAI_UP_EXPECTED_ACCOUNT':EXPECTED_ACCOUNT,'ADB_VENDOR_KEYS':ADB_KEYS})
  env['PATH']=str(pathlib.Path(ADB).parent)+os.pathsep+env.get('PATH','')
@@ -936,6 +938,7 @@ def once():
    if memu_identity_proven():
     os.environ['ANTHARES_MEMU_KWAI_AUTHENTICATED']='true'
     env['ANTHARES_MEMU_KWAI_AUTHENTICATED']='true'
+    env['ANTHARES_MEMU_ADB_PORT']=os.environ.get('ANTHARES_MEMU_ADB_PORT','5037')
    try:
     probe=subprocess.run([PYTHON,str(ROOT/'tools'/'android_device_adapters.py')],env=env,capture_output=True,text=True,timeout=35)
     devices=json.loads(probe.stdout) if probe.returncode==0 else {}
