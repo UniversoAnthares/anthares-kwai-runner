@@ -543,9 +543,23 @@ class Publisher:
         public_ok = normalized_privacy in {"publico","public"}
         return final, public_ok
 
+    def dismiss_caption_return_dialog(self, nodes: list[dict[str, str]], stage: str) -> list[dict[str, str]]:
+        # Exact editor-return dialog: Cancel only, never edit/save a draft.
+        texts = {" ".join((n.get("text") or "").split()) for n in nodes}
+        required = {"Voltar para editar o vídeo?", "Editar vídeo", "Salvar como rascunho", "Cancelar"}
+        if (required.issubset(texts)
+                and any((n.get("resource-id") or "").endswith(":id/dialog_content") for n in nodes)):
+            cancels = [n for n in nodes if " ".join((n.get("text") or "").split()) == "Cancelar"]
+            if len(cancels) != 1:
+                raise KwaiUpError("caption-return-dialog-cancel-ambiguous")
+            self.tap_node(cancels[0], 1)
+            return self.dump(stage+"-return-dialog-cancelled")
+        return nodes
+
     def fill_caption(self, nodes: list[dict[str, str]]) -> None:
         if not self.cfg.caption:
             return
+        nodes = self.dismiss_caption_return_dialog(nodes, "caption-entry")
         field = find_id(nodes, EDITOR_ID) or next((n for n in nodes if n.get("resource-id") == EDITOR_ID), None)
         if not field:
             raise KwaiUpError("caption-field-missing")
@@ -555,14 +569,65 @@ class Publisher:
             ).strip()
             if current_ime != "com.android.adbkeyboard/.AdbIME":
                 raise KwaiUpError("adbkeyboard-not-selected")
+            expected = self.cfg.caption[:150]
             self.tap_node(field, 1)
+            focused_nodes = self.dump("caption-focus")
+            cleared_nodes = self.dismiss_caption_return_dialog(focused_nodes, "caption-focus")
+            if cleared_nodes is not focused_nodes:
+                refield = find_id(cleared_nodes, EDITOR_ID)
+                if not refield:
+                    raise KwaiUpError("caption-field-missing-after-cancel")
+                self.tap_node(refield, 1)
+                cleared_nodes = self.dump("caption-refocus")
+            focused_field = find_id(cleared_nodes, EDITOR_ID)
+            # An overlay may intercept the tap even though EDITOR_ID is shown.
+            # Never inject text or dismiss an unknown popup without actual focus.
+            if not focused_field or focused_field.get("focused") != "true":
+                raise KwaiUpError("caption-editor-not-focused")
             self.adb.run("shell", "am", "broadcast", "-a", "ADB_CLEAR_TEXT")
-            encoded = base64.b64encode(self.cfg.caption[:150].encode("utf-8")).decode("ascii")
+            encoded = base64.b64encode(expected.encode("utf-8")).decode("ascii")
             self.adb.run(
                 "shell", "am", "broadcast", "-a", "ADB_INPUT_B64",
                 "--es", "msg", encoded,
             )
             time.sleep(1)
+            current = self.dump("caption-adbkeyboard-readback")
+            current_field = find_id(current, EDITOR_ID)
+            if (current_field or {}).get("text") != expected:
+                # ADBKeyboard broadcasts can succeed with no text inserted.
+                # Only use the existing UIAutomator driver if its generic
+                # setFirstEditText action uniquely identifies the focused
+                # expected editor. Do not act on a competing popup/edit field.
+                bridge = os.getenv("KWAI_UP_UIAUTOMATOR_JAR", "").strip()
+                edits = [n for n in current if n.get("class") == "android.widget.EditText"]
+                if (not bridge or not current_field or current_field.get("focused") != "true"
+                        or len(edits) != 1 or edits[0].get("resource-id") != EDITOR_ID):
+                    raise KwaiUpError("caption-adbkeyboard-readback-mismatch")
+                local_jar = Path(bridge)
+                if not local_jar.is_file():
+                    raise KwaiUpError("caption-uiautomator-jar-missing")
+                remote_jar = "/data/local/tmp/anthares-kwai-ui-driver.jar"
+                self.adb.run("push", str(local_jar), remote_jar, timeout=45)
+                raw = self.adb.run(
+                    "shell", "uiautomator", "runtest", remote_jar,
+                    "-c", "us.anthares.tools.KwaiUiDriver#testAction",
+                    "-e", "action", "setFirstEditText",
+                    "-e", "value_base64", encoded,
+                    timeout=90, check=False,
+                )
+                if "ANTHARES_UI_OK action=setFirstEditText" not in raw or "OK (1 test)" not in raw:
+                    raise KwaiUpError("caption-uiautomator-set-text-failed")
+                current = self.dump("caption-uiautomator-readback")
+                if (find_id(current, EDITOR_ID) or {}).get("text") != expected:
+                    raise KwaiUpError("caption-uiautomator-readback-mismatch")
+            # Back must close an actually shown IME, not navigate away when a
+            # modal or the driver leaves the keyboard hidden.
+            ime_state = self.adb.run("shell", "dumpsys", "input_method", check=False)
+            if ((find_id(current, EDITOR_ID) or {}).get("focused") == "true"
+                    and re.search(r"\bmInputShown=true\b", ime_state)):
+                self.adb.run("shell", "input", "keyevent", "KEYCODE_BACK", check=False)
+                time.sleep(1)
+            return
         else:
             bridge = os.getenv("KWAI_UP_UIAUTOMATOR_JAR", "").strip()
             if bridge:
@@ -602,7 +667,11 @@ class Publisher:
         before = self.profile_fingerprints("20-before", cold=True)
         final, public_ok = self.navigate_to_final()
         self.fill_caption(final)
-        final = self.dump("21-ready")
+        final = self.dismiss_caption_return_dialog(self.dump("21-ready"), "21-ready")
+        if (os.getenv("KWAI_UP_CAPTION_INPUT_METHOD", "").strip().lower() == "adbkeyboard"
+                and self.cfg.caption
+                and (find_id(final, EDITOR_ID) or {}).get("text") != self.cfg.caption[:150]):
+            raise KwaiUpError("caption-final-readback-mismatch")
         post = find_id(final, FINAL_POST_ID)
         if not post:
             raise KwaiUpError("publish-control-not-ready")
