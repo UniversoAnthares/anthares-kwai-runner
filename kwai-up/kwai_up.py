@@ -572,9 +572,7 @@ class Publisher:
         while time.time() < deadline:
             final = self.dismiss_known_overlays(self.dump("14-final"), "14-final")
             activity = self.current_activity()
-            if self.blank_caption_required() and not self.caption_editor_blank(final):
-            raise KwaiUpError("caption-blank-final-readback-mismatch")
-        post = find_id(final, FINAL_POST_ID)
+            post = find_id(final, FINAL_POST_ID)
             field = find_id(final, EDITOR_ID) or next((n for n in final if n.get("resource-id") == EDITOR_ID), None)
             if post and field and activity.startswith("com.kwai.video/") and any(a in activity for a in ("ShareActivity", "HomeActivity")):
                 break
@@ -753,6 +751,8 @@ class Publisher:
                 and self.cfg.caption
                 and (find_id(final, EDITOR_ID) or {}).get("text") != self.cfg.caption[:150]):
             raise KwaiUpError("caption-final-readback-mismatch")
+        if self.blank_caption_required() and not self.caption_editor_blank(final):
+            raise KwaiUpError("caption-blank-final-readback-mismatch")
         post = find_id(final, FINAL_POST_ID)
         if not post:
             raise KwaiUpError("publish-control-not-ready")
