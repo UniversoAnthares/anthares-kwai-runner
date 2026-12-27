@@ -77,6 +77,21 @@ class CaptionFocusTests(unittest.TestCase):
         self.assertIn(("shell","am","broadcast","-a","ADB_CLEAR_TEXT"),[x.args for x in p.adb.run.call_args_list])
         self.assertFalse(any("ADB_INPUT_B64" in x.args for x in p.adb.run.call_args_list))
 
+    def test_blank_commit_revalidates_public_privacy_and_unique_post_before_any_tap(self):
+        p=self.publisher();p.cfg.caption="";p.cfg.job_id="fixture"
+        p.load_ready=Mock(return_value={"profile_before":[]});p.current_activity=Mock(return_value="com.kwai.video/ShareActivity")
+        p.emit=Mock();p.verify_after_post=Mock()
+        field={"resource-id":core.EDITOR_ID,"class":"android.widget.EditText","text":"",
+               "enabled":"true","clickable":"true","focusable":"true","bounds":"[1,1][90,90]"}
+        pub={"resource-id":core.FINAL_POST_ID,"enabled":"true","clickable":"true","bounds":"[1,100][90,190]"}
+        privacy={"resource-id":core.PRIVACY_ID,"text":"Privado","bounds":"[1,200][90,290]"}
+        with patch.dict(core.os.environ,{"KWAI_UP_CAPTION_OPTIONAL":"1"},clear=False):
+            p.dump.return_value=[field,pub,privacy]
+            with self.assertRaisesRegex(core.KwaiUpError,"caption-blank-public-boundary-mismatch"):p.commit()
+            p.dump.return_value=[field,pub,pub,{**privacy,"text":"Público"}]
+            with self.assertRaisesRegex(core.KwaiUpError,"caption-blank-public-boundary-mismatch"):p.commit()
+        p.tap_node.assert_not_called();p.emit.assert_not_called();p.verify_after_post.assert_not_called()
+
     def test_hidden_ime_no_back_and_exact_caption(self):
         p=self.publisher()
         p.dump.side_effect=[[editor("placeholder")],[editor(CAPTION)]]
