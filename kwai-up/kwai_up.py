@@ -309,6 +309,18 @@ class Publisher:
 
     def dismiss_known_overlays(self, nodes: list[dict[str, str]], stage: str) -> list[dict[str, str]]:
         # Close only positively identified promotional overlays, preserving auth.
+        # Never generate an avatar or accept the AI profile marketing offer.
+        # Match the actual unique title and safe negative action; re-read UI.
+        avatar_prefix='com.kwai.video.basis_extension:id/'
+        avatar_titles=[n for n in nodes if n.get('resource-id')==avatar_prefix+'ai_avatar_title'
+                       and ' '.join(n.get('text','').split())=='Crie sua foto de perfil de IA']
+        avatar_cancel=[n for n in nodes if n.get('resource-id')==avatar_prefix+'ai_avatar_negative'
+                       and ' '.join(n.get('text','').split())=='Cancelar'
+                       and n.get('clickable')=='true' and n.get('enabled')=='true'
+                       and center(n.get('bounds',''))]
+        if len(avatar_titles)==1 and len(avatar_cancel)==1:
+            self.tap_node(avatar_cancel[0],1)
+            return self.dump(stage+'-ai-avatar-cancelled')
         ids={(n.get('resource-id') or '') for n in nodes}
         if ('com.kwai.video:id/close_button' in ids and
             'com.kwai.video:id/colored_button_bg' in ids and
