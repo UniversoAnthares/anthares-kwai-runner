@@ -192,7 +192,7 @@ def parse_nodes(xml_bytes: bytes) -> list[dict[str, str]]:
     root = ET.fromstring(xml_bytes.decode("utf-8", errors="replace"))
     keep = (
         "text", "content-desc", "resource-id", "class", "package",
-        "clickable", "enabled", "selected", "checked", "bounds",
+        "clickable", "enabled", "selected", "checked", "focused", "focusable", "bounds",
     )
     return [
         {k: n.attrib.get(k, "") for k in keep}
