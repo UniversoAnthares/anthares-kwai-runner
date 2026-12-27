@@ -1,0 +1,87 @@
+"""Kwai caption control requires real focus and exact text before readiness."""
+from __future__ import annotations
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+ROOT=Path(__file__).resolve().parents[1]
+spec=importlib.util.spec_from_file_location("kwai_caption_focus_core",ROOT/"kwai-up"/"kwai_up.py")
+core=importlib.util.module_from_spec(spec)
+sys.modules[spec.name]=core
+spec.loader.exec_module(core)
+CAPTION="Dorian caption for exact UI readback"
+
+def editor(text="",focused="true"):
+    return {"resource-id":core.EDITOR_ID,"text":text,"focused":focused,
+            "class":"android.widget.EditText","bounds":"[10,20][200,80]"}
+
+class CaptionFocusTests(unittest.TestCase):
+    def publisher(self):
+        p=object.__new__(core.Publisher)
+        p.cfg=SimpleNamespace(caption=CAPTION)
+        p.adb=Mock()
+        p.tap_node=Mock()
+        p.dump=Mock()
+        def run(*a,**kw):
+            if a[:4]==("shell","settings","get","secure"):return "com.android.adbkeyboard/.AdbIME"
+            if "dumpsys" in a:return "mInputShown=false"
+            if "runtest" in a:return "ANTHARES_UI_OK action=setFirstEditText\nOK (1 test)"
+            return ""
+        p.adb.run.side_effect=run
+        return p
+
+    def test_hidden_ime_no_back_and_exact_caption(self):
+        p=self.publisher()
+        p.dump.side_effect=[[editor("placeholder")],[editor(CAPTION)]]
+        with patch.dict(core.os.environ,{"KWAI_UP_CAPTION_INPUT_METHOD":"adbkeyboard"},clear=False), patch.object(core.time,"sleep"):
+            p.fill_caption([editor("placeholder","false")])
+        calls=[x.args for x in p.adb.run.call_args_list]
+        self.assertIn(("shell","am","broadcast","-a","ADB_CLEAR_TEXT"),calls)
+        self.assertFalse(any("KEYCODE_BACK" in c for c in calls))
+        self.assertEqual(p.dump.call_count,2)
+
+    def test_unfocused_editor_no_broadcast(self):
+        p=self.publisher()
+        p.dump.return_value=[editor("placeholder","false")]
+        with patch.dict(core.os.environ,{"KWAI_UP_CAPTION_INPUT_METHOD":"adbkeyboard"},clear=False),patch.object(core.time,"sleep"):
+            with self.assertRaisesRegex(core.KwaiUpError,"caption-editor-not-focused"):
+                p.fill_caption([editor("placeholder","false")])
+        self.assertFalse(any("broadcast" in c.args for c in p.adb.run.call_args_list))
+
+    def test_return_dialog_cancel_only(self):
+        p=self.publisher()
+        cancel={"text":"Cancelar","bounds":"[10,20][120,80]"}
+        nodes=[{"resource-id":"com.kwai.video:id/dialog_content"},
+               {"text":"Voltar para editar o vídeo?"},{"text":"Editar vídeo"},{"text":"Salvar como rascunho"},cancel]
+        p.dump.return_value=[editor("placeholder","false")]
+        self.assertIs(p.dismiss_caption_return_dialog(nodes,"caption-focus"),p.dump.return_value)
+        p.tap_node.assert_called_once_with(cancel,1)
+        p.adb.run.assert_not_called()
+
+    def test_unrelated_cancel_untouched(self):
+        p=self.publisher()
+        nodes=[{"text":"Cancelar"},{"text":"Voltar para editar o vídeo?"}]
+        self.assertIs(p.dismiss_caption_return_dialog(nodes,"caption-focus"),nodes)
+        p.tap_node.assert_not_called()
+
+    def test_fallback_jars_only_unique_focused_editor_and_exact_readback(self):
+        p=self.publisher()
+        p.dump.side_effect=[[editor("placeholder")],[editor("placeholder")],[editor(CAPTION)]]
+        with patch.dict(core.os.environ,{"KWAI_UP_CAPTION_INPUT_METHOD":"adbkeyboard","KWAI_UP_UIAUTOMATOR_JAR":"synthetic.jar"},clear=False),patch.object(core.Path,"is_file",return_value=True),patch.object(core.time,"sleep"):
+            p.fill_caption([editor("placeholder","false")])
+        self.assertEqual(sum("setFirstEditText" in c.args for c in p.adb.run.call_args_list),1)
+        self.assertFalse(any("KEYCODE_BACK" in c.args for c in p.adb.run.call_args_list))
+
+    def test_ambiguous_fallback_fails_closed(self):
+        p=self.publisher()
+        p.dump.side_effect=[[editor("placeholder")],[editor("placeholder"),{"class":"android.widget.EditText","resource-id":"other"}]]
+        with patch.dict(core.os.environ,{"KWAI_UP_CAPTION_INPUT_METHOD":"adbkeyboard","KWAI_UP_UIAUTOMATOR_JAR":"synthetic.jar"},clear=False),patch.object(core.time,"sleep"):
+            with self.assertRaisesRegex(core.KwaiUpError,"caption-adbkeyboard-readback-mismatch"):
+                p.fill_caption([editor("placeholder","false")])
+        self.assertFalse(any("runtest" in c.args for c in p.adb.run.call_args_list))
+
+if __name__=="__main__":
+    unittest.main()
