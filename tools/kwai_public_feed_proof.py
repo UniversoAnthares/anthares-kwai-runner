@@ -324,13 +324,105 @@ def feature_inliers(first, second) -> int:
     return int(mask.sum()) if mask is not None else 0
 
 
+def aligned_sequence_proof(source: pathlib.Path, public: pathlib.Path) -> dict:
+    """Independent strict re-encode proof. Fifteen fixed, actual time-aligned
+    frames, not unordered nearest-neighbor features or a relaxed SIFT score."""
+    import cv2
+    import numpy as np
+    import math
+    def describe(cap):
+        if not cap.isOpened():raise ProofError("aligned_sequence_video_unavailable")
+        fps=float(cap.get(cv2.CAP_PROP_FPS))
+        frames=float(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        w=float(cap.get(cv2.CAP_PROP_FRAME_WIDTH));h=float(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        if not all(math.isfinite(x) for x in (fps,frames,w,h)) or not 10<=fps<=120 or min(frames,w,h)<16:
+            raise ProofError("aligned_sequence_metadata_unavailable")
+        n,iw,ih=int(round(frames)),int(round(w)),int(round(h))
+        if abs(n-frames)>.01 or not 4<=n/fps<=1500:
+            raise ProofError("aligned_sequence_metadata_unavailable")
+        return {"fps":fps,"frames":n,"width":iw,"height":ih,"duration":n/fps}
+    def read(cap,want,size):
+        if not cap.set(cv2.CAP_PROP_POS_FRAMES,want):raise ProofError("aligned_sequence_seek_failed")
+        ok,img=cap.read()
+        pos=cap.get(cv2.CAP_PROP_POS_FRAMES)-1
+        if not ok or img is None or not math.isfinite(pos) or abs(pos-want)>1:
+            raise ProofError("aligned_sequence_decode_unavailable")
+        return int(round(pos)),cv2.resize(img,size,interpolation=cv2.INTER_AREA)
+    def ph(gray):
+        thumbnail=cv2.resize(gray,(32,32)).astype(np.float32)
+        coeff=cv2.dct(thumbnail)[:8,:8].flatten()
+        bits=coeff>np.median(coeff[1:])
+        number=0
+        for bit in bits:number=(number<<1)|int(bit)
+        return number
+    def mae(a,b):return float(np.mean(np.abs(a.astype(np.float32)-b.astype(np.float32))))
+    def corr(a,b):
+        x,y=a.astype(np.float64).ravel(),b.astype(np.float64).ravel()
+        x-=x.mean();y-=y.mean()
+        denom=float(np.linalg.norm(x)*np.linalg.norm(y))
+        return float(np.dot(x,y)/denom) if denom>1e-6 else 0.
+    a=cv2.VideoCapture(str(source));b=cv2.VideoCapture(str(public))
+    try:
+        sa,sb=describe(a),describe(b)
+        aspect_a=sa["width"]/sa["height"];aspect_b=sb["width"]/sb["height"]
+        if (abs(aspect_a/aspect_b-1)>.01 or abs(sa["fps"]/sb["fps"]-1)>.01
+                or abs(sa["frames"]-sb["frames"])>max(3,round(sa["frames"]*.01))
+                or abs(sa["duration"]-sb["duration"])>.20):
+            raise ProofError("public_video_content_does_not_match_source")
+        scale=144/min(sa["width"],sa["height"])
+        size=(int(round(sa["width"]*scale)),int(round(sa["height"]*scale)))
+        if max(size)>600:raise ProofError("aligned_sequence_unsupported_aspect")
+        samples=[];images_a=[];images_b=[];hash_a=[];hash_b=[]
+        # Fixed source fractions: 8%, 14%, ... 92%. Public index is the same
+        # absolute source time at its own FPS, never best-of-many frames.
+        for index in range(1,16):
+            ia=int(round((sa["frames"]-1)*(8+6*(index-1))/100))
+            ib=int(round(ia*sb["fps"]/sa["fps"]))
+            if not 0<=ib<sb["frames"]:raise ProofError("aligned_sequence_time_outside_media")
+            actual_a,im_a=read(a,ia,size);actual_b,im_b=read(b,ib,size)
+            ga=cv2.cvtColor(im_a,cv2.COLOR_BGR2GRAY);gb=cv2.cvtColor(im_b,cv2.COLOR_BGR2GRAY)
+            ha,hb=ph(ga),ph(gb);dist=(ha^hb).bit_count()
+            pearson=corr(ga,gb);color=mae(im_a,im_b)
+            if not all(math.isfinite(x) for x in (pearson,color)):raise ProofError("aligned_sequence_metric_unavailable")
+            samples.append({"index":index,"source_frame":actual_a,"public_frame":actual_b,
+                "source_phash":f"{ha:016x}","public_phash":f"{hb:016x}",
+                "phash_hamming":dist,"gray_pearson":round(pearson,7),"rgb_mae":round(color,5)})
+            images_a.append(im_a);images_b.append(im_b);hash_a.append(ha);hash_b.append(hb)
+        matched=[i for i,x in enumerate(samples) if x["phash_hamming"]<=4 and x["gray_pearson"]>=.98 and x["rgb_mae"]<=6]
+        if len(matched)<12:
+            raise ProofError("public_video_content_does_not_match_source")
+        if matched[0]>2 or matched[-1]<12 or any(y-x>3 for x,y in zip(matched,matched[1:])):
+            raise ProofError("aligned_sequence_temporal_coverage_unproven")
+        # Prevent a static thumbnail/logo or repeated identical still from
+        # passing as a video sequence. Greedily retain independent scenes whose
+        # source AND public phash and color differ from every representative.
+        representatives=[];pairs=[]
+        for i in matched:
+            candidate=[]
+            for j in representatives:
+                da=(hash_a[i]^hash_a[j]).bit_count();db=(hash_b[i]^hash_b[j]).bit_count()
+                ma=mae(images_a[i],images_a[j]);mb=mae(images_b[i],images_b[j])
+                if min(da,db)<6 or min(ma,mb)<6:break
+                candidate.append({"first":j+1,"second":i+1,"source_hamming":da,"public_hamming":db,
+                                  "source_rgb_mae":round(ma,5),"public_rgb_mae":round(mb,5)})
+            else:
+                representatives.append(i);pairs.extend(candidate)
+        if len(representatives)<5 or representatives[-1]-representatives[0]<8:
+            raise ProofError("aligned_sequence_scene_diversity_unproven")
+        return {"kind":"aligned_temporal_frame_sequence_v1","source":sa,"public":sb,
+                "normalized_width":size[0],"normalized_height":size[1],"samples":samples,
+                "qualifying_aligned_frames":len(matched),"scene_representatives":[i+1 for i in representatives],
+                "scene_pairs":pairs,"source_duration_seconds":sa["duration"],"public_duration_seconds":sb["duration"]}
+    finally:a.release();b.release()
+
+
 def compare_media(source: pathlib.Path, public: pathlib.Path) -> dict:
     length_source, a = sampled_features(source)
     length_public, b = sampled_features(public)
     best = [max(feature_inliers(x, y) for y in b) for x in a]
     qualifying = sum(score >= 240 for score in best)
     if qualifying < 4:
-        raise ProofError("public_video_content_does_not_match_source")
+        return aligned_sequence_proof(source,public)
     return {
         "kind": "sift_source_to_public_cdn_v1",
         "source_best_inliers": best,
@@ -498,7 +590,7 @@ def main() -> int:
     os.replace(temporary, path)
     print("KWAI_PUBLIC_MEDIA_PROOF=PASS JOB=" + args.job_id
           + " PHOTO_ID=" + result["photo_id"]
-          + " MATCHED_FRAMES=" + str(result["media_match"]["qualifying_distinct_frames"]))
+          + " MATCHED_FRAMES=" + str(result["media_match"].get("qualifying_distinct_frames",result["media_match"].get("qualifying_aligned_frames",0))))
     return 0
 
 
