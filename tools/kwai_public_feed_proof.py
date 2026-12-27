@@ -344,17 +344,20 @@ def prove(
     *, job_id: str, caption: str, expected_sha: str,
     source_file: str = "", source_url: str = "",
     baseline_ids: list[str] | None = None,
-    started_ms: int = 0, allow_placeholder: bool = False,
+    started_ms: int = 0, allow_placeholder: bool = False, caption_optional: bool = False,
 ) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9._:-]{5,180}", job_id):
         raise ProofError("job_id_invalid")
     if not re.fullmatch(r"[a-f0-9]{64}", expected_sha):
         raise ProofError("source_digest_invalid")
     title_key = normalized(caption)
-    if len(title_key) < 15:
+    if caption_optional:
+        if caption!='' or not started_ms or not baseline_ids or any(not re.fullmatch(r'[0-9]{16,21}',str(x)) for x in baseline_ids):
+            raise ProofError('captionless_requires_exact_blank_started_and_baseline_ids')
+    elif len(title_key) < 15:
         raise ProofError("expected_caption_invalid")
-    feed = get_feed(30)
-    baseline = set(baseline_ids or [])
+    feed = get_feed(60 if caption_optional else 30)
+    baseline = set(str(x) for x in (baseline_ids or []))
     now_ms = int(time.time() * 1000)
     eligible = []
     for row in feed:
@@ -378,12 +381,17 @@ def prove(
             title_key[:min(len(title_key), 62)] in actual
             or actual[:min(len(actual), 62)] in title_key)
         placeholder = allow_placeholder and row["caption"].strip() == "..."
-        if not matching_caption and not placeholder:
+        if caption_optional:
+            if row["caption"].strip() not in ("","..."):continue
+            # Blank is not wildcard: never claim a text-bearing video. Frames,
+            # account, new ID, and fresh publication time must prove uniqueness.
+            matching_caption=False
+        elif not matching_caption and not placeholder:
             continue
         eligible.append((row, matching_caption))
     # Redundant on-profile chronological scan is deliberately throttled:
     # the original newest-post check remains primary and inexpensive.
-    if not eligible and started_ms and now_ms - started_ms >= 120000:
+    if not caption_optional and not eligible and started_ms and now_ms - started_ms >= 120000:
         global _LAST_FALLBACK_SCAN_MS
         if now_ms - _LAST_FALLBACK_SCAN_MS >= 60000:
             _LAST_FALLBACK_SCAN_MS = now_ms
@@ -399,7 +407,7 @@ def prove(
             if not eligible and fallback["status"] == "FAILED_ABSENT_FROM_COVERED_PUBLIC_PROFILE":
                 raise ProofError("failed_absent_from_covered_public_profile")
     if not eligible:
-        raise ProofError("no_new_public_post_with_caption_and_account")
+        raise ProofError("no_new_public_post_with_blank_caption_and_account" if caption_optional else "no_new_public_post_with_caption_and_account")
     with tempfile.TemporaryDirectory(prefix="kwai-public-media-proof-") as temp:
         tmp = pathlib.Path(temp)
         source = pathlib.Path(source_file) if source_file else tmp / "source.mp4"
@@ -417,7 +425,10 @@ def prove(
                 match = compare_media(source, published)
                 match["public_media_sha256"] = sha256_file(published)
                 matches.append((row, caption_match, match))
-            except ProofError:
+            except ProofError as exc:
+                if caption_optional and str(exc)!="public_video_content_does_not_match_source":
+                    # Missing/undecodable candidate is not proof of uniqueness.
+                    raise ProofError("captionless_candidate_not_decidable") from exc
                 continue
     if len(matches) != 1:
         raise ProofError("no_unique_public_media_match")
@@ -431,9 +442,12 @@ def prove(
         "expected_account": HANDLE,
         "actual_author_handle": HANDLE,
         "caption": caption,
+        "caption_optional": caption_optional,
         "actual_public_caption": row["caption"],
         "title_match": caption_match,
-        "placeholder_caption_legacy_recovery": bool(not caption_match),
+        "captionless_unique_media_match": caption_optional,
+        "baseline_photo_ids": sorted(baseline) if caption_optional else [],
+        "placeholder_caption_legacy_recovery": bool(not caption_optional and not caption_match),
         "media_sha256": expected_sha,
         "public_media_sha256": match["public_media_sha256"],
         "media_match": match,
@@ -447,6 +461,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--job-id", required=True)
     parser.add_argument("--caption", required=True)
+    parser.add_argument("--caption-optional", action="store_true")
     parser.add_argument("--expected-sha", required=True)
     parser.add_argument("--source-file", default="")
     parser.add_argument("--source-url", default="")
@@ -463,7 +478,7 @@ def main() -> int:
         job_id=args.job_id, caption=args.caption,
         expected_sha=args.expected_sha.lower(),
         source_file=args.source_file, source_url=args.source_url,
-        baseline_ids=baseline, started_ms=args.started_ms,
+        baseline_ids=baseline, started_ms=args.started_ms, caption_optional=args.caption_optional,
         allow_placeholder=args.allow_placeholder)
     path = pathlib.Path(args.output)
     path.parent.mkdir(parents=True, exist_ok=True)
