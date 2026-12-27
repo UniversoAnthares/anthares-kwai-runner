@@ -62,6 +62,14 @@ class QueuePublisher(safe.SafePublisher):
                 and ku.center(n.get('bounds',''))]
         return closes[0] if len(titles)==1 and len(closes)==1 else None
 
+    @staticmethod
+    def post_share_node(detail):
+        textual=[n for n in detail if n.get('text','').casefold()=='compartilhar' and ku.center(n.get('bounds',''))]
+        forward=[n for n in detail if n.get('resource-id')=='com.kwai.video.basis:id/forward_button'
+                 and n.get('clickable')=='true' and n.get('enabled')=='true'
+                 and ku.center(n.get('bounds',''))]
+        return textual[0] if len(textual)==1 else (forward[0] if not textual and len(forward)==1 else None)
+
     def capture_first_profile_post(self,require_caption):
         """Read exact video title and public share URL from the first profile card."""
         nodes=self.dump('98-profile-before-select')
@@ -82,11 +90,7 @@ class QueuePublisher(safe.SafePublisher):
                 if self.browse_history_tip_close(detail) is not None:
                     raise ku.KwaiUpError('post-link-privacy-tip-still-visible')
             blob=ku.text_blob(detail)
-            textual=[n for n in detail if n.get('text','').casefold()=='compartilhar' and ku.center(n.get('bounds',''))]
-            forward=[n for n in detail if n.get('resource-id')=='com.kwai.video.basis:id/forward_button'
-                     and n.get('clickable')=='true' and n.get('enabled')=='true'
-                     and ku.center(n.get('bounds',''))]
-            share=textual[0] if len(textual)==1 else (forward[0] if not textual and len(forward)==1 else None)
+            share=self.post_share_node(detail)
             if share and (not require_caption or (len(wanted)>=25 and wanted in self._caption_key(blob))):
                 break
             if attempt==7:
