@@ -1,5 +1,26 @@
 from __future__ import annotations
 import datetime as dt, json, os, pathlib, re, subprocess, sys, time
+
+def _kwai_hidden_kwargs(kwargs):
+    """Preserve existing options; console children must be silent on Windows."""
+    import os
+    if os.name == "nt":
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        info = kwargs.get("startupinfo") or subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
+def _kwai_hidden_run(*args, **kwargs):
+    return subprocess.run(*args, **_kwai_hidden_kwargs(kwargs))
+
+
+def _kwai_hidden_popen(*args, **kwargs):
+    return subprocess.Popen(*args, **_kwai_hidden_kwargs(kwargs))
+
+
 ROOT=pathlib.Path(r'D:\AntharsWork\quota-write-20261017')
 BASE=pathlib.Path(r'D:\AntharsWork\AntharesRemote')
 PAUSE=ROOT/'.state'/'cortes-publisher-maintenance.pause'
@@ -18,7 +39,7 @@ def log(v):
     with LOG.open('a',encoding='utf-8') as f:f.write(s+'\n')
     print(s,flush=True)
 def run(args,env=None,timeout=50):
-    return subprocess.run(args,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=timeout,creationflags=CREATE_NO_WINDOW)
+    return _kwai_hidden_run(args,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=timeout,creationflags=CREATE_NO_WINDOW)
 def pending_worker():
     if not EVENTS.exists():return False
     rows=EVENTS.read_text(encoding='utf-8',errors='replace').splitlines()[-120:]
