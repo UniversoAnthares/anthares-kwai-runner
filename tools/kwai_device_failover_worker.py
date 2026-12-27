@@ -206,6 +206,17 @@ def _anthares_social_caption(value: str) -> str:
     return title + " " + site + suffix
 
 
+def kwai_caption_env() -> dict:
+    # Owner's Kwai-only rule (2026-12-27): blank by default on both Android
+    # routes. Existing immutable nonblank reservations must explicitly use the
+    # legacy value until reconciled; never silently rewrite their identity.
+    mode=os.getenv("ANTHARES_KWAI_CAPTION_OPTIONAL","1")
+    if mode not in ("0","1"):raise RuntimeError("kwai_caption_policy_invalid")
+    return {"ANTHARES_KWAI_CAPTION_OPTIONAL":mode,
+            "KWAI_UP_CAPTION_OPTIONAL":mode,
+            "KWAI_UP_CAPTION":"" if mode=="1" else _anthares_social_caption(os.getenv("KWAI_VIDEO_TITLE",""))}
+
+
 def physical_env(media: pathlib.Path) -> dict:
     env = os.environ.copy()
     port=os.getenv("ANTHARES_PHYSICAL_ADB_PORT","5037")
@@ -221,7 +232,7 @@ def physical_env(media: pathlib.Path) -> dict:
         "KWAI_UP_ADB_SERIAL": serial,
         "KWAI_UP_PACKAGE": os.getenv("ANTHARES_PHYSICAL_KWAI_PACKAGE", "com.kwai.video" if os.getenv("KWAI_EXPECTED_ACCOUNT", "").strip().lstrip("@").lower()=="universoanthares" else "kwai.lite.video"),
         "KWAI_UP_EXPECTED_ACCOUNT": os.getenv("KWAI_EXPECTED_ACCOUNT", "lucasrosalem"),
-        "KWAI_UP_CAPTION": _anthares_social_caption(os.getenv("KWAI_VIDEO_TITLE", "")),
+        **kwai_caption_env(),
     })
     adb = os.getenv("ANTHARES_ADB", "").strip()
     if adb:
@@ -406,7 +417,7 @@ def prepare_memu(media):
         'KWAI_UP_ADB_SERIAL':required('ANTHARES_MEMU_ADB_SERIAL'),
         'KWAI_UP_PACKAGE':'com.kwai.video',
         'KWAI_UP_EXPECTED_ACCOUNT':os.getenv('KWAI_EXPECTED_ACCOUNT','lucasrosalem'),
-        'KWAI_UP_CAPTION':_anthares_social_caption(os.getenv('KWAI_VIDEO_TITLE','')),
+        **kwai_caption_env(),
         'KWAI_UP_UIAUTOMATOR_JAR':os.getenv('ANTHARES_MEMU_UIAUTOMATOR_JAR', r'D:\AntharsWork\temp\anthares-kwai-ui-bridge\kwai-uiautomator-driver.jar'),
         'KWAI_UP_MEDIA_SHA256':os.getenv('KWAI_MEDIA_SHA256',''),
         'KWAI_UP_ARTIFACT_DIR':str(ROOT/'.state'/'kwai-memu-evidence'/re.sub(r'[^A-Za-z0-9._-]+','_',job)[-100:])})
