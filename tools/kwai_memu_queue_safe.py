@@ -82,7 +82,11 @@ class QueuePublisher(safe.SafePublisher):
                 if self.browse_history_tip_close(detail) is not None:
                     raise ku.KwaiUpError('post-link-privacy-tip-still-visible')
             blob=ku.text_blob(detail)
-            share=next((n for n in detail if n.get('text','').casefold()=='compartilhar' and ku.center(n.get('bounds',''))),None)
+            textual=[n for n in detail if n.get('text','').casefold()=='compartilhar' and ku.center(n.get('bounds',''))]
+            forward=[n for n in detail if n.get('resource-id')=='com.kwai.video.basis:id/forward_button'
+                     and n.get('clickable')=='true' and n.get('enabled')=='true'
+                     and ku.center(n.get('bounds',''))]
+            share=textual[0] if len(textual)==1 else (forward[0] if not textual and len(forward)==1 else None)
             if share and (not require_caption or (len(wanted)>=25 and wanted in self._caption_key(blob))):
                 break
             if attempt==7:
