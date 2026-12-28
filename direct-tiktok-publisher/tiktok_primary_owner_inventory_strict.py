@@ -7,7 +7,12 @@ import hashlib,json,re,time,os,pathlib,argparse
 from urllib.parse import urlsplit,parse_qs
 ACCOUNT="universo.anthares"
 ID=re.compile(r"^[0-9]{12,25}$")
+STOP_CODES=frozenset(["EXACT_OWNER_PROFILE_METADATA_MISSING","WRONG_OWNER_POST_LIST","UNREADABLE_OR_INCOMPLETE_POST_LIST","CURSOR_UNVERIFIED","ITEM_OWNER_OR_FIELDS_UNVERIFIED","CURSOR_NO_PROGRESS","PUBLIC_COUNT_UNVERIFIED","CONFLICTING_PAGE_READBACK","PAGINATION_COVERAGE_INCOMPLETE","CONFLICTING_ITEM_READBACK","PROFILE_COUNT_AND_PAGINATION_MISMATCH","PRIMARY_ACCOUNT_REQUIRED","POST_LIST_HTTP","POST_LIST_UNREADABLE","TIKTOK_CHALLENGE_STOP","PRIMARY_AUTH_SESSION_MISSING","PRIMARY_CURRENT_USER_IDENTITY_NOT_PROVEN","PRIMARY_OWN_PROFILE_REDIRECT_NOT_PROVEN","EXACT_PROFILE_NAVIGATION_NOT_PROVEN","PUBLIC_OWNER_PAGINATION_NOT_PROVEN"])
 class Stop(RuntimeError):pass
+def safe_stop_code(exc):
+    if isinstance(exc,Stop) and len(exc.args)==1 and isinstance(exc.args[0],str) and exc.args[0] in STOP_CODES:
+        return exc.args[0]
+    return "UNCLASSIFIED_RUNTIME_ERROR"
 def req(ok,why):
     if not ok:raise Stop(why)
 def owner_metadata(hydration):
@@ -128,4 +133,4 @@ def main():
     print("TIKTOK_PRIMARY_PRIVATE_SCHEDULED_AND_CANONICAL_LEDGER_NOT_PROVEN",flush=True)
 if __name__=="__main__":
     try:main()
-    except Exception as exc:print("TIKTOK_PRIMARY_OWNER_READONLY_STOP",type(exc).__name__,flush=True);raise SystemExit(91)
+    except Exception as exc:print("TIKTOK_PRIMARY_OWNER_READONLY_STOP",safe_stop_code(exc),flush=True);raise SystemExit(91)
