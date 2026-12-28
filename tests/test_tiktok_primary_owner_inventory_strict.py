@@ -21,4 +21,9 @@ class Test(unittest.TestCase):
   with self.assertRaises(m.Stop):m.parse_page(url(0),p,"fixture")
   with self.assertRaises(m.Stop):m.parse_page(url(0).replace("/post/","/recommend/"),payload("1234567890123456",False,10),"fixture")
   with self.assertRaises(m.Stop):m.parse_page(url(0),payload("1234567890123456",True,0),"fixture")
+ def test_diagnostic_never_emits_untrusted_exception(self):
+  self.assertEqual(m.safe_stop_code(m.Stop("PRIMARY_AUTH_SESSION_MISSING")),"PRIMARY_AUTH_SESSION_MISSING")
+  self.assertEqual(m.safe_stop_code(m.Stop("https://secret.example/token")),"UNCLASSIFIED_RUNTIME_ERROR")
+  self.assertEqual(m.safe_stop_code(ValueError("PRIMARY_AUTH_SESSION_MISSING")),"UNCLASSIFIED_RUNTIME_ERROR")
+  self.assertEqual(m.safe_stop_code(m.Stop("PRIMARY_AUTH_SESSION_MISSING","token")),"UNCLASSIFIED_RUNTIME_ERROR")
 if __name__=="__main__":unittest.main()
