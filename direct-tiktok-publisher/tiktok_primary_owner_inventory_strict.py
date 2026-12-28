@@ -80,7 +80,17 @@ def read_owner():
         try:
             page.goto("https://www.tiktok.com/foryou",wait_until="domcontentloaded",timeout=45000)
             if tw.challenge_detected(page):raise Stop("TIKTOK_CHALLENGE_STOP")
-            tw.validate_tiktok_session(page,context)
+            req(tw.auth_cookie_names({"cookies":context.cookies("https://www.tiktok.com")})
+                and not tw.login_visible(page),"PRIMARY_AUTH_SESSION_MISSING")
+            raw=page.locator("#__UNIVERSAL_DATA_FOR_REHYDRATION__").text_content(timeout=5000)
+            current=(json.loads(raw or "{}").get("__DEFAULT_SCOPE__") or {}).get("webapp.app-context") or {}
+            req(str((current.get("user") or {}).get("uniqueId","")).casefold()==ACCOUNT,
+                "PRIMARY_CURRENT_USER_IDENTITY_NOT_PROVEN")
+            # Own-profile redirect, never arbitrary @ links on For You.
+            page.goto("https://www.tiktok.com/profile",wait_until="domcontentloaded",timeout=30000)
+            page.wait_for_timeout(1200)
+            req(not tw.challenge_detected(page) and urlsplit(page.url).hostname=="www.tiktok.com"
+                and urlsplit(page.url).path.rstrip("/") == "/@"+ACCOUNT,"PRIMARY_OWN_PROFILE_REDIRECT_NOT_PROVEN")
             page.goto("https://www.tiktok.com/@"+ACCOUNT,wait_until="domcontentloaded",timeout=45000)
             page.wait_for_timeout(2500)
             req(not tw.challenge_detected(page),"TIKTOK_CHALLENGE_STOP")
