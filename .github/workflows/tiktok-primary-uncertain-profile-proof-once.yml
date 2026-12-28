@@ -1,12 +1,7 @@
-name: TikTok persistent session machine recovery (isolated)
+name: Anthares Browser persistent TikTok read-only status (isolated)
+# Branch-only manual diagnostic. Never merge over existing deployment readiness.
 on:
   workflow_dispatch:
-    inputs:
-      free_plan_verified:
-        description: Existing service and current free allocation independently verified; no upgrade
-        type: boolean
-        required: true
-        default: false
 permissions:
   contents: read
 concurrency:
@@ -14,72 +9,65 @@ concurrency:
   cancel-in-progress: false
 jobs:
   check:
-    if: github.ref == 'refs/heads/fix/tiktok-primary-independent-owner-inventory-20261228' && inputs.free_plan_verified
+    if: github.ref == 'refs/heads/fix/tiktok-primary-independent-owner-inventory-20261228'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     env:
       ANTHARES_RESERVA_TOKEN: ${{ secrets.ANTHARES_RESERVA_TOKEN }}
       ARA_SHARED: ${{ secrets.ARA_SHARED }}
     steps:
-      - name: Resume only inactive existing encrypted primary session once
+      - name: Verify existing persistent server without changing session
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import hashlib,json,os,urllib.request,urllib.error
           BASE='https://anthares-reserva-browser.anthares1.workers.dev'
-          STATUS='/tiktok/northflank/status'
-          RESUME='/tiktok/northflank/resume'
-          ALLOWED={('GET',STATUS),('POST',RESUME)}
-          FIELDS=('ok','active','responsive','starting')
+          PATHS=('/health','/tiktok/northflank/status')
+          FIELDS=('ok','active','responsive','starting','browser_binding','durable_state_binding','render_required')
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self,*args,**kwargs): return None
           opener=urllib.request.build_opener(NoRedirect)
-          def request(method,path,token):
-              if (method,path) not in ALLOWED: raise SystemExit('RECOVERY_METHOD_PATH_NOT_ALLOWED')
-              headers={'Accept':'application/json','User-Agent':'AntharesBrowserHealth/1.0','Authorization':'Bearer '+token}
-              # Server expects no body: existing encrypted state is read internally.
-              req=urllib.request.Request(BASE+path,headers=headers,method=method,data=b'' if method=='POST' else None)
+          def read(path,token=None):
+              if path not in PATHS: raise SystemExit('PERSISTENT_STATUS_PATH_NOT_ALLOWED')
+              headers={'Accept':'application/json','User-Agent':'AntharesBrowserHealth/1.0'}
+              if token: headers['Authorization']='Bearer '+token
+              request=urllib.request.Request(BASE+path,headers=headers,method='GET')
               try:
-                  with opener.open(req,timeout=20) as response:
+                  with opener.open(request,timeout=20) as response:
                       code=response.status
                       raw=response.read(65537)
-                      if len(raw)>65536:return code,{}
+                      if len(raw)>65536: return code,{}
                       try: payload=json.loads(raw)
-                      except (ValueError,UnicodeError):payload={}
+                      except (ValueError,UnicodeError): payload={}
                       return code,payload if isinstance(payload,dict) else {}
-              except urllib.error.HTTPError as exc:return exc.code,{}
-              except Exception:return 0,{}
+              except urllib.error.HTTPError as exc: return exc.code,{}
+              except Exception: return 0,{}
           def project(payload):
               return {key:payload[key] if type(payload.get(key)) is bool else None for key in FIELDS}
-          def inactive(status):
-              return status['ok'] is True and all(status[k] is False for k in ('active','responsive','starting'))
-          def resume_project(payload):
-              return {'ok':payload.get('ok') is True,
-                  'active':payload.get('state') in ('active','already_active'),
-                  'starting':payload.get('state')=='starting'}
-          assert inactive(project({'ok':True,'active':False,'responsive':False,'starting':False,'secret':'abc'}))
-          assert not inactive(project({'ok':True,'active':False,'responsive':False}))
-          assert not inactive(project({'ok':True,'active':False,'responsive':False,'starting':True}))
-          assert not inactive(project({'ok':True,'active':True,'responsive':False,'starting':False}))
-          assert project({'ok':True,'active':1,'secret':'abc'})=={'ok':True,'active':None,'responsive':None,'starting':None}
-          assert resume_project({'ok':True,'state':'starting','saved_cookie_count':25,'state_blob':'abc'})=={'ok':True,'active':False,'starting':True}
+          # Mandatory synthetic redaction/type test before contacting the service.
+          assert project({'ok':True,'active':1,'responsive':'yes','cookie':'SECRET','token':'SECRET'}) == {
+              'ok':True,'active':None,'responsive':None,'starting':None,
+              'browser_binding':None,'durable_state_binding':None,'render_required':None}
           token=os.environ.get('ANTHARES_RESERVA_TOKEN','')
           if not token and os.environ.get('ARA_SHARED'):
               token=hashlib.sha256(('anthares-reserva-browser-v1:'+os.environ['ARA_SHARED']).encode()).hexdigest()
-          if not token:raise SystemExit('PERSISTENT_RECOVERY_EXISTING_AUTH_MISSING')
-          code,body=request('GET',STATUS,token)
+          if not token: raise SystemExit('PERSISTENT_STATUS_EXISTING_AUTH_MISSING')
+          code,body=read('/health')
+          health=project(body)
+          print('PERSISTENT_HUB_HEALTH_HTTP='+str(code))
+          print('PERSISTENT_HUB_HEALTH_BOOLEANS='+json.dumps(health,sort_keys=True))
+          if code!=200 or health['ok'] is not True or health['browser_binding'] is not True:
+              raise SystemExit('PERSISTENT_HUB_HEALTH_NOT_PROVEN')
+          code,body=read('/tiktok/northflank/status',token)
           status=project(body)
           print('PERSISTENT_TIKTOK_STATUS_HTTP='+str(code))
           print('PERSISTENT_TIKTOK_STATUS_BOOLEANS='+json.dumps(status,sort_keys=True))
-          if code!=200 or not inactive(status):raise SystemExit('PERSISTENT_RECOVERY_INACTIVE_NOT_PROVEN_NO_POST')
-          # Exactly one machine-authorized resume. No retries, no alternate path,
-          # no cookie export or session reset; state stays inside the existing service.
-          code,body=request('POST',RESUME,token)
-          result=resume_project(body)
-          print('PERSISTENT_TIKTOK_RESUME_HTTP='+str(code))
-          print('PERSISTENT_TIKTOK_RESUME_BOOLEANS='+json.dumps(result,sort_keys=True))
-          if code not in (200,202) or not result['ok'] or not (result['active'] or result['starting']):
-              raise SystemExit('PERSISTENT_TIKTOK_RESUME_NOT_CONFIRMED_NO_RETRY')
+          if code!=200 or status['ok'] is not True:
+              raise SystemExit('PERSISTENT_TIKTOK_STATUS_NOT_PROVEN')
           print('PERSISTENT_TIKTOK_IDENTITY_AND_INVENTORY_NOT_PROVEN')
+          if status['active'] is True and status['responsive'] is True:
+              print('PERSISTENT_TIKTOK_ACTIVE_RESPONSIVE=TRUE')
+          else:
+              raise SystemExit('PERSISTENT_TIKTOK_ACTIVE_RESPONSIVE_NOT_PROVEN')
           PY
