@@ -1,68 +1,73 @@
-name: Anthares Browser Cloudflare live readiness
-# Validate internal TikTok service binding after Cloudflare deployment.
+name: Anthares Browser persistent TikTok read-only status (isolated)
+# Branch-only manual diagnostic. Never merge over existing deployment readiness.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/anthares-browser-live-readiness.yml']
 permissions:
   contents: read
 concurrency:
-  group: anthares-browser-live-readiness
-  cancel-in-progress: true
+  group: tiktok-primary-persistent-status-readonly
+  cancel-in-progress: false
 jobs:
   check:
+    if: github.ref == 'refs/heads/fix/tiktok-primary-independent-owner-inventory-20261228'
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 2
     env:
       ANTHARES_RESERVA_TOKEN: ${{ secrets.ANTHARES_RESERVA_TOKEN }}
       ARA_SHARED: ${{ secrets.ARA_SHARED }}
     steps:
-      - name: Verify actual Anthares Browser Cloudflare bindings and protected session status
+      - name: Verify existing persistent server without changing session
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import hashlib,json,os,urllib.request,urllib.error,subprocess
-          base='https://anthares-reserva-browser.anthares1.workers.dev'
-          def req(path,token=None,method='GET'):
-              args=['curl','-sS','--max-time','20','-A','AntharesBrowserHealth/1.0','-o','/tmp/anthares-probe.json','-w','%{http_code}']
-              if token: args+=['-H','Authorization: Bearer '+token]
-              if method!='GET': args+=['-X',method]
-              p=subprocess.run(args+[base+path],capture_output=True,text=True)
-              code=int(p.stdout) if p.stdout.isdigit() else 0
-              try: body=json.load(open('/tmp/anthares-probe.json'))
-              except: body={}
-              return code,body
-          code,health=req('/health')
-          print('HEALTH_HTTP='+str(code))
-          if code!=200: print('HEALTH_DENIAL='+json.dumps(health))
-          print('HEALTH_OK='+str(health.get('ok')))
-          print('BROWSER_BINDING='+str(health.get('browser_binding')))
-          print('DURABLE_STATE_BINDING='+str(health.get('durable_state_binding')))
-          print('RENDER_REQUIRED='+str(health.get('render_required')))
-          if code!=200 or health.get('ok') is not True or health.get('browser_binding') is not True:
-              raise SystemExit('ANTHARES_BROWSER_LIVE_HEALTH_NOT_PROVEN')
+          import hashlib,json,os,urllib.request,urllib.error
+          BASE='https://anthares-reserva-browser.anthares1.workers.dev'
+          PATHS=('/health','/tiktok/northflank/status')
+          FIELDS=('ok','active','responsive','starting','browser_binding','durable_state_binding','render_required')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def read(path,token=None):
+              if path not in PATHS: raise SystemExit('PERSISTENT_STATUS_PATH_NOT_ALLOWED')
+              headers={'Accept':'application/json','User-Agent':'AntharesBrowserHealth/1.0'}
+              if token: headers['Authorization']='Bearer '+token
+              request=urllib.request.Request(BASE+path,headers=headers,method='GET')
+              try:
+                  with opener.open(request,timeout=20) as response:
+                      code=response.status
+                      raw=response.read(65537)
+                      if len(raw)>65536: return code,{}
+                      try: payload=json.loads(raw)
+                      except (ValueError,UnicodeError): payload={}
+                      return code,payload if isinstance(payload,dict) else {}
+              except urllib.error.HTTPError as exc: return exc.code,{}
+              except Exception: return 0,{}
+          def project(payload):
+              return {key:payload[key] if type(payload.get(key)) is bool else None for key in FIELDS}
+          # Mandatory synthetic redaction/type test before contacting the service.
+          assert project({'ok':True,'active':1,'responsive':'yes','cookie':'SECRET','token':'SECRET'}) == {
+              'ok':True,'active':None,'responsive':None,'starting':None,
+              'browser_binding':None,'durable_state_binding':None,'render_required':None}
           token=os.environ.get('ANTHARES_RESERVA_TOKEN','')
           if not token and os.environ.get('ARA_SHARED'):
               token=hashlib.sha256(('anthares-reserva-browser-v1:'+os.environ['ARA_SHARED']).encode()).hexdigest()
-          if not token:
-              print('RESERVE_AUTH_SECRET_MISSING=1')
-              raise SystemExit(11)
-          code,status=req('/tiktok/northflank/status',token)
-          print('TIKTOK_STATUS_HTTP='+str(code))
-          print('TIKTOK_STATUS_FIELDS='+','.join(sorted(status.keys())))
-          print('TIKTOK_BACKEND_OK='+str(status.get('ok')))
-          print('TIKTOK_BACKEND_ERROR='+str(status.get('error',''))[:100])
-          if code!=200 or status.get('ok') is not True:
-              direct=subprocess.run(['curl','-sS','--max-time','15','-A','AntharesBrowserHealth/1.0','-o','/tmp/northflank-direct.json','-w','%{http_code}','-H','Authorization: Bearer '+os.environ.get('ARA_SHARED',''),'https://anthares-tiktok-worker.anthares1.workers.dev/interactive-browser/status'],capture_output=True,text=True)
-              print('DIRECT_NORTHFLANK_HTTP='+direct.stdout)
-              raw=open('/tmp/northflank-direct.json',errors='replace').read(400)
-              try:
-                  d=json.loads(raw)
-                  print('DIRECT_NORTHFLANK_OK='+str(d.get('ok')))
-                  print('DIRECT_NORTHFLANK_ERROR='+str(d.get('error',''))[:120])
-              except: print('DIRECT_NORTHFLANK_RESPONSE_PREFIX='+raw[:180].replace('\\n',' '))
-              raise SystemExit('TIKTOK_BACKEND_UNAVAILABLE')
-          print('ANTHARES_BROWSER_CLOUDFLARE_READINESS=PROVEN')
+          if not token: raise SystemExit('PERSISTENT_STATUS_EXISTING_AUTH_MISSING')
+          code,body=read('/health')
+          health=project(body)
+          print('PERSISTENT_HUB_HEALTH_HTTP='+str(code))
+          print('PERSISTENT_HUB_HEALTH_BOOLEANS='+json.dumps(health,sort_keys=True))
+          if code!=200 or health['ok'] is not True or health['browser_binding'] is not True:
+              raise SystemExit('PERSISTENT_HUB_HEALTH_NOT_PROVEN')
+          code,body=read('/tiktok/northflank/status',token)
+          status=project(body)
+          print('PERSISTENT_TIKTOK_STATUS_HTTP='+str(code))
+          print('PERSISTENT_TIKTOK_STATUS_BOOLEANS='+json.dumps(status,sort_keys=True))
+          if code!=200 or status['ok'] is not True:
+              raise SystemExit('PERSISTENT_TIKTOK_STATUS_NOT_PROVEN')
+          print('PERSISTENT_TIKTOK_IDENTITY_AND_INVENTORY_NOT_PROVEN')
+          if status['active'] is True and status['responsive'] is True:
+              print('PERSISTENT_TIKTOK_ACTIVE_RESPONSIVE=TRUE')
+          else:
+              raise SystemExit('PERSISTENT_TIKTOK_ACTIVE_RESPONSIVE_NOT_PROVEN')
           PY

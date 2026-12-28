@@ -1,49 +1,99 @@
-name: TikTok principal uncertain clip profile proof one-shot
+name: TikTok primary persistent own-profile status only (isolated)
 on:
   workflow_dispatch:
-    inputs:
-      segment_id:
-        description: Exact fenced Neon clip segment to inspect, read-only
-        required: false
-        default: 'g1:-Vwi6-2ntPk:1650:1691'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/tiktok-primary-uncertain-profile-proof-once.yml'
 permissions:
   contents: read
-  id-token: write
+concurrency:
+  group: tiktok-primary-persistent-status-readonly
+  cancel-in-progress: false
 jobs:
-  verify:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
+  check:
+    if: github.ref == 'refs/heads/fix/tiktok-primary-independent-owner-inventory-20261228'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
     env:
       ARA_SHARED: ${{ secrets.ARA_SHARED }}
-      PROOF_SEGMENT: ${{ inputs.segment_id || 'g1:-Vwi6-2ntPk:1650:1691' }}
-      PYTHONUNBUFFERED: '1'
     steps:
-      - uses: actions/checkout@v4
-      - name: Install identity and owner-profile read-only browser
+      - name: Read existing page URL class and owner evidence only
+        shell: bash
         run: |
-          python3 -m pip install -q playwright requests cryptography
-          PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=120000 python3 -m playwright install chromium
-      - name: Read-only exact TikTok Studio segment lookup; no upload or Neon mutations
-        run: |
+          set -euo pipefail
           python3 - <<'PY'
-          import os,re,sys
-          sys.path.insert(0,'tools')
-          sys.path.insert(0,'direct-tiktok-publisher')
-          from cortes_tiktok_hosted_publish import preflight_vault, inventory
-          import cortes_tiktok_queue_consumer as q
-          segment=os.environ['PROOF_SEGMENT']
-          if not re.fullmatch(r'g[0-9]+:[A-Za-z0-9_-]{6,60}:[0-9]+:[0-9]+',segment):
-            raise SystemExit('INVALID_SEGMENT_ID')
-          state=preflight_vault()
-          remote=q.found(inventory(state),segment)
-          if remote:
-            print('PRIMARY_READONLY_EXACT_REMOTE_ID='+remote,flush=True)
-            print('PRIMARY_READONLY_EXACT_URL=https://www.tiktok.com/@universo.anthares/video/'+remote,flush=True)
-          else:
-            print('PRIMARY_READONLY_EXACT_MATCH_UNVERIFIED=1',flush=True)
+          import json,os,time,urllib.request,urllib.error,urllib.parse
+          BASE='https://http--anthares-tiktok-northflank--6f6pbqmvhpv6.code.run'
+          STATUS='/interactive-browser/status'
+          EVIDENCE='/interactive-browser/tiktok-evidence'
+          ALLOWED={('GET',STATUS),('GET',EVIDENCE)}
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def call(method,path,token):
+              if (method,path) not in ALLOWED:raise SystemExit('OWNER_PROOF_METHOD_PATH_NOT_ALLOWED')
+              headers={'Accept':'application/json','User-Agent':'Anthares-AOI01-Session-Validator/1.0','Authorization':'Bearer '+token}
+              req=urllib.request.Request(BASE+path,headers=headers,method=method)
+              try:
+                  with opener.open(req,timeout=24) as res:
+                      code=res.status;raw=res.read(65537)
+                      if len(raw)>65536:return code,{}
+                      try:body=json.loads(raw)
+                      except (ValueError,UnicodeError):body={}
+                      return code,body if isinstance(body,dict) else {}
+              except urllib.error.HTTPError as exc:return exc.code,{}
+              except Exception:return 0,{}
+          def active(p):
+              return p.get('ok') is True and p.get('active') is True and p.get('responsive') is True and p.get('starting') is False
+          def own_url(raw):
+              try:
+                  u=urllib.parse.urlsplit(raw)
+                  return u.scheme=='https' and u.hostname in ('www.tiktok.com','tiktok.com') and not u.username and not u.password and u.port in (None,443) and u.path.rstrip('/')=='/@universo.anthares'
+              except (ValueError,TypeError,AttributeError):return False
+          def url_class(raw):
+              if own_url(raw):return 'EXACT_OWN'
+              try:
+                  u=urllib.parse.urlsplit(raw)
+                  if u.scheme!='https' or u.hostname not in ('www.tiktok.com','tiktok.com') or u.username or u.password or u.port not in (None,443):
+                      return 'OTHER_OR_UNAVAILABLE'
+                  path=u.path.rstrip('/').lower()
+                  if any(part in path.split('/') for part in ('captcha','challenge','verify','verification','checkpoint','security-check')):return 'CHALLENGE_OR_CHECKPOINT'
+                  if path=='/login' or path.startswith('/login/'):return 'LOGIN'
+                  if path=='/profile':return 'OWN_PROFILE_REDIRECT_PENDING'
+                  if path.startswith('/@'):return 'OTHER_ACCOUNT'
+                  return 'OTHER_TIKTOK_PAGE'
+              except (ValueError,TypeError,AttributeError):return 'OTHER_OR_UNAVAILABLE'
+          def exact_evidence(body):
+              p=body.get('evidence')
+              if not isinstance(p,dict):return {}
+              return {k:p.get(k) if type(p.get(k)) is bool else None for k in ('login_gate','account_marker','challenge_detected','captcha_detected')}
+          assert active({'ok':True,'active':True,'responsive':True,'starting':False})
+          assert not active({'ok':True,'active':True,'responsive':True})
+          assert own_url('https://www.tiktok.com/@universo.anthares?lang=pt')
+          assert not own_url('https://www.tiktok.com/@universo.anthares-other')
+          assert not own_url('https://www.tiktok.com.evil.test/@universo.anthares')
+          assert not own_url('https://www.tiktok.com@evil.test/@universo.anthares')
+          assert exact_evidence({'evidence':{'login_gate':False,'account_marker':True,'cookie':'secret'}})=={'login_gate':False,'account_marker':True,'challenge_detected':None,'captcha_detected':None}
+          assert url_class('https://www.tiktok.com/profile')=='OWN_PROFILE_REDIRECT_PENDING'
+          assert url_class('https://www.tiktok.com/login?next=secret')=='LOGIN'
+          assert url_class('https://www.tiktok.com/challenge/secret')=='CHALLENGE_OR_CHECKPOINT'
+          assert url_class('https://www.tiktok.com/@other')=='OTHER_ACCOUNT'
+          assert url_class('https://other.example/token')=='OTHER_OR_UNAVAILABLE'
+          token=os.environ.get('ARA_SHARED','')
+          if not token:raise SystemExit('OWNER_PROOF_EXISTING_AUTH_MISSING')
+          code,b=call('GET',STATUS,token)
+          print('PERSISTENT_OWNER_STATUS_HTTP='+str(code))
+          print('PERSISTENT_OWNER_ACTIVE_RESPONSIVE='+str(active(b)).upper())
+          if code!=200 or not active(b):raise SystemExit('PERSISTENT_OWNER_BROWSER_NOT_ACTIVE_NO_NAVIGATION')
+          # Observe only; no repeated navigation or session modification.
+          kind=url_class(b.get('url'))
+          print('PERSISTENT_OWNER_URL_CLASS='+kind)
+          if kind!='EXACT_OWN':raise SystemExit('PERSISTENT_OWNER_REDIRECT_NOT_PROVEN')
+          code,b=call('GET',EVIDENCE,token)
+          e=exact_evidence(b)
+          print('PERSISTENT_OWNER_EVIDENCE_HTTP='+str(code))
+          print('PERSISTENT_OWNER_EVIDENCE_BOOLEANS='+json.dumps(e,sort_keys=True))
+          if code!=200 or b.get('ok') is not True or e.get('login_gate') is not False or e.get('account_marker') is not True:
+              raise SystemExit('PERSISTENT_OWNER_AUTH_MARKER_NOT_PROVEN')
+          if e.get('challenge_detected') is True or e.get('captcha_detected') is True:
+              raise SystemExit('PERSISTENT_OWNER_CHALLENGE_STOP')
+          print('PERSISTENT_OWNER_REDIRECT_AND_MARKER_OBSERVED')
+          print('PERSISTENT_OWNER_CHALLENGE_COVERAGE_AND_COMPLETE_INVENTORY_NOT_PROVEN')
           PY
