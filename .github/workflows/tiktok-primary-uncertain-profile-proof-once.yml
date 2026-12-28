@@ -1,49 +1,50 @@
-name: TikTok principal uncertain clip profile proof one-shot
+name: TikTok principal strict independent owner inventory (read-only branch)
 on:
   workflow_dispatch:
     inputs:
-      segment_id:
-        description: Exact fenced Neon clip segment to inspect, read-only
+      retain_public_inventory:
+        description: Retain public-only video IDs/captions for one day, no credentials
+        type: boolean
         required: false
-        default: 'g1:-Vwi6-2ntPk:1650:1691'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/tiktok-primary-uncertain-profile-proof-once.yml'
+        default: false
 permissions:
   contents: read
-  id-token: write
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/fix/tiktok-primary-independent-owner-inventory-20261228'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     env:
       ARA_SHARED: ${{ secrets.ARA_SHARED }}
-      PROOF_SEGMENT: ${{ inputs.segment_id || 'g1:-Vwi6-2ntPk:1650:1691' }}
+      EXPECTED_TIKTOK_USERNAME: universo.anthares
       PYTHONUNBUFFERED: '1'
     steps:
       - uses: actions/checkout@v4
-      - name: Install identity and owner-profile read-only browser
+        with:
+          persist-credentials: false
+      - name: Verify existing approved vault credential and install existing read-only dependencies
         run: |
-          python3 -m pip install -q playwright requests cryptography
+          set -euo pipefail
+          test -n "${ARA_SHARED:-}" || { echo PRIMARY_VAULT_CREDENTIAL_ABSENT; exit 12; }
+          python3 -m pip install --disable-pip-version-check -q playwright requests cryptography
           PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=120000 python3 -m playwright install chromium
-      - name: Read-only exact TikTok Studio segment lookup; no upload or Neon mutations
+      - name: Offline contract tests
+        run: python3 -B -m unittest discover -s tests -p test_tiktok_primary_owner_inventory_strict.py
+      - name: Exact own account and complete public inventory, no Neon or publication
+        env:
+          RETAIN_PUBLIC: ${{ inputs.retain_public_inventory }}
         run: |
-          python3 - <<'PY'
-          import os,re,sys
-          sys.path.insert(0,'tools')
-          sys.path.insert(0,'direct-tiktok-publisher')
-          from cortes_tiktok_hosted_publish import preflight_vault, inventory
-          import cortes_tiktok_queue_consumer as q
-          segment=os.environ['PROOF_SEGMENT']
-          if not re.fullmatch(r'g[0-9]+:[A-Za-z0-9_-]{6,60}:[0-9]+:[0-9]+',segment):
-            raise SystemExit('INVALID_SEGMENT_ID')
-          state=preflight_vault()
-          remote=q.found(inventory(state),segment)
-          if remote:
-            print('PRIMARY_READONLY_EXACT_REMOTE_ID='+remote,flush=True)
-            print('PRIMARY_READONLY_EXACT_URL=https://www.tiktok.com/@universo.anthares/video/'+remote,flush=True)
-          else:
-            print('PRIMARY_READONLY_EXACT_MATCH_UNVERIFIED=1',flush=True)
-          PY
+          set -euo pipefail
+          if [ "$RETAIN_PUBLIC" = "true" ]; then
+            python3 -B direct-tiktok-publisher/tiktok_primary_owner_inventory_strict.py --output "$RUNNER_TEMP/primary-owner-public-inventory.json"
+          else
+            python3 -B direct-tiktok-publisher/tiktok_primary_owner_inventory_strict.py
+          fi
+      - name: Retain public-only inventory (optional, no session state)
+        if: success() && inputs.retain_public_inventory
+        uses: actions/upload-artifact@v4
+        with:
+          name: primary-owner-public-inventory
+          path: ${{ runner.temp }}/primary-owner-public-inventory.json
+          retention-days: 1
+          if-no-files-found: error
