@@ -1,50 +1,73 @@
-name: TikTok principal strict independent owner inventory (read-only branch)
+name: Anthares Browser persistent TikTok read-only status (isolated)
+# Branch-only manual diagnostic. Never merge over existing deployment readiness.
 on:
   workflow_dispatch:
-    inputs:
-      retain_public_inventory:
-        description: Retain public-only video IDs/captions for one day, no credentials
-        type: boolean
-        required: false
-        default: false
 permissions:
   contents: read
+concurrency:
+  group: tiktok-primary-persistent-status-readonly
+  cancel-in-progress: false
 jobs:
-  verify:
+  check:
     if: github.ref == 'refs/heads/fix/tiktok-primary-independent-owner-inventory-20261228'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
     env:
+      ANTHARES_RESERVA_TOKEN: ${{ secrets.ANTHARES_RESERVA_TOKEN }}
       ARA_SHARED: ${{ secrets.ARA_SHARED }}
-      EXPECTED_TIKTOK_USERNAME: universo.anthares
-      PYTHONUNBUFFERED: '1'
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Verify existing approved vault credential and install existing read-only dependencies
+      - name: Verify existing persistent server without changing session
+        shell: bash
         run: |
           set -euo pipefail
-          test -n "${ARA_SHARED:-}" || { echo PRIMARY_VAULT_CREDENTIAL_ABSENT; exit 12; }
-          python3 -m pip install --disable-pip-version-check -q playwright requests cryptography
-          PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=120000 python3 -m playwright install chromium
-      - name: Offline contract tests
-        run: python3 -B -m unittest discover -s tests -p test_tiktok_primary_owner_inventory_strict.py
-      - name: Exact own account and complete public inventory, no Neon or publication
-        env:
-          RETAIN_PUBLIC: ${{ inputs.retain_public_inventory }}
-        run: |
-          set -euo pipefail
-          if [ "$RETAIN_PUBLIC" = "true" ]; then
-            python3 -B direct-tiktok-publisher/tiktok_primary_owner_inventory_strict.py --output "$RUNNER_TEMP/primary-owner-public-inventory.json"
-          else
-            python3 -B direct-tiktok-publisher/tiktok_primary_owner_inventory_strict.py
-          fi
-      - name: Retain public-only inventory (optional, no session state)
-        if: success() && inputs.retain_public_inventory
-        uses: actions/upload-artifact@v4
-        with:
-          name: primary-owner-public-inventory
-          path: ${{ runner.temp }}/primary-owner-public-inventory.json
-          retention-days: 1
-          if-no-files-found: error
+          python3 - <<'PY'
+          import hashlib,json,os,urllib.request,urllib.error
+          BASE='https://anthares-reserva-browser.anthares1.workers.dev'
+          PATHS=('/health','/tiktok/northflank/status')
+          FIELDS=('ok','active','responsive','starting','browser_binding','durable_state_binding','render_required')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def read(path,token=None):
+              if path not in PATHS: raise SystemExit('PERSISTENT_STATUS_PATH_NOT_ALLOWED')
+              headers={'Accept':'application/json','User-Agent':'AntharesBrowserHealth/1.0'}
+              if token: headers['Authorization']='Bearer '+token
+              request=urllib.request.Request(BASE+path,headers=headers,method='GET')
+              try:
+                  with opener.open(request,timeout=20) as response:
+                      code=response.status
+                      raw=response.read(65537)
+                      if len(raw)>65536: return code,{}
+                      try: payload=json.loads(raw)
+                      except (ValueError,UnicodeError): payload={}
+                      return code,payload if isinstance(payload,dict) else {}
+              except urllib.error.HTTPError as exc: return exc.code,{}
+              except Exception: return 0,{}
+          def project(payload):
+              return {key:payload[key] if type(payload.get(key)) is bool else None for key in FIELDS}
+          # Mandatory synthetic redaction/type test before contacting the service.
+          assert project({'ok':True,'active':1,'responsive':'yes','cookie':'SECRET','token':'SECRET'}) == {
+              'ok':True,'active':None,'responsive':None,'starting':None,
+              'browser_binding':None,'durable_state_binding':None,'render_required':None}
+          token=os.environ.get('ANTHARES_RESERVA_TOKEN','')
+          if not token and os.environ.get('ARA_SHARED'):
+              token=hashlib.sha256(('anthares-reserva-browser-v1:'+os.environ['ARA_SHARED']).encode()).hexdigest()
+          if not token: raise SystemExit('PERSISTENT_STATUS_EXISTING_AUTH_MISSING')
+          code,body=read('/health')
+          health=project(body)
+          print('PERSISTENT_HUB_HEALTH_HTTP='+str(code))
+          print('PERSISTENT_HUB_HEALTH_BOOLEANS='+json.dumps(health,sort_keys=True))
+          if code!=200 or health['ok'] is not True or health['browser_binding'] is not True:
+              raise SystemExit('PERSISTENT_HUB_HEALTH_NOT_PROVEN')
+          code,body=read('/tiktok/northflank/status',token)
+          status=project(body)
+          print('PERSISTENT_TIKTOK_STATUS_HTTP='+str(code))
+          print('PERSISTENT_TIKTOK_STATUS_BOOLEANS='+json.dumps(status,sort_keys=True))
+          if code!=200 or status['ok'] is not True:
+              raise SystemExit('PERSISTENT_TIKTOK_STATUS_NOT_PROVEN')
+          print('PERSISTENT_TIKTOK_IDENTITY_AND_INVENTORY_NOT_PROVEN')
+          if status['active'] is True and status['responsive'] is True:
+              print('PERSISTENT_TIKTOK_ACTIVE_RESPONSIVE=TRUE')
+          else:
+              raise SystemExit('PERSISTENT_TIKTOK_ACTIVE_RESPONSIVE_NOT_PROVEN')
+          PY
